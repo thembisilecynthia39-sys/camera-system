@@ -173,3 +173,5 @@ def test_windows_port_contains_required_launch_files():
     assert "Scripts\\python.exe" in run_script
     assert "3DGSviewer\\q3dviewer" not in install_script
     assert "3DGSviewer\\q3dviewer" in run_script
+    assert "platform.architecture" in install_script
+    assert "64bit" in install_script

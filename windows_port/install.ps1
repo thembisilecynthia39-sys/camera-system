@@ -20,6 +20,18 @@ if (-not (Test-Path $pythonExe)) {
     }
 }
 
+$pythonVersion = (& $pythonExe -c "import sys; print('{}.{}'.format(sys.version_info.major, sys.version_info.minor))").Trim()
+if ($LASTEXITCODE -ne 0 -or $pythonVersion -ne "3.11") {
+    Write-Error "虚拟环境必须使用 Python 3.11，当前版本为 $pythonVersion。"
+    exit 1
+}
+
+$pythonArchitecture = (& $pythonExe -c "import platform; print(platform.architecture()[0])").Trim()
+if ($LASTEXITCODE -ne 0 -or $pythonArchitecture -ne "64bit") {
+    Write-Error "Windows Qt 外壳需要 64 位 Python，当前架构为 $pythonArchitecture。"
+    exit 1
+}
+
 Write-Host "升级 pip"
 & $pythonExe -m pip install --upgrade pip
 if ($LASTEXITCODE -ne 0) {
