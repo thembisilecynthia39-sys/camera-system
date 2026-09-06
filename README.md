@@ -97,6 +97,22 @@ CAMERA_SYSTEM_PIP_INDEX_URL=http://镜像地址/simple \
 .venv-jetson/bin/python -m pip install -r requirements.txt
 ```
 
+### Windows 11 Qt 外壳
+
+如果当前只需要在 Windows 11 x64 上启动主窗口，请使用
+[`windows_port/README.md`](windows_port/README.md)中的 PowerShell 安装和启动脚本：
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\windows_port\install.ps1
+.\windows_port\smoke_test.ps1
+.\windows_port\run.ps1
+```
+
+这个第一阶段入口使用 Python 3.11 x64，并关闭摄像头、CUDA、GStreamer、
+TensorRT 和重建服务初始化；完整 Jetson 硬件链路仍按上面的 Linux/Jetson
+流程运行。
+
 ## 配置
 
 首次安装会从
