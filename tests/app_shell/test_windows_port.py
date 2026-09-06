@@ -85,6 +85,38 @@ def test_windows_opencv_diagnostic_does_not_require_gstreamer(monkeypatch):
     assert "GStreamer" not in check.summary
 
 
+def test_windows_shell_can_import_adapters_without_multiwebcam_source(tmp_path):
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = os.pathsep.join(
+        str(path)
+        for path in (
+            PROJECT_ROOT / "src",
+            PROJECT_ROOT / "Tx_Rx",
+            PROJECT_ROOT / "3DGSviewer" / "q3dviewer",
+        )
+    )
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import camera_system_app.infrastructure.adapters as adapters; "
+                "assert 'MultiWebcamCaptureAdapter' not in adapters.__dict__"
+            ),
+        ],
+        cwd=str(tmp_path),
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
 def test_no_hardware_shell_starts(tmp_path):
     environment = os.environ.copy()
     environment.update(
