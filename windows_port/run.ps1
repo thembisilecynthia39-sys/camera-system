@@ -19,5 +19,6 @@ if ($env:PYTHONPATH) {
 }
 $env:PYTHONPATH = ($pythonPathEntries | Where-Object { $_ }) -join ";"
 
+Set-Location $repoRoot
 & $pythonExe -m camera_system_app --no-hardware --windowed --project-root $repoRoot
 exit $LASTEXITCODE

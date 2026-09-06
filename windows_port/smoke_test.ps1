@@ -19,6 +19,7 @@ if ($env:PYTHONPATH) {
 }
 $env:PYTHONPATH = ($pythonPathEntries | Where-Object { $_ }) -join ";"
 
+Set-Location $repoRoot
 Write-Host "运行 Windows Qt 外壳冒烟测试"
 & $pythonExe -m camera_system_app --no-hardware --windowed --project-root $repoRoot --smoke-test-ms 1000
 exit $LASTEXITCODE

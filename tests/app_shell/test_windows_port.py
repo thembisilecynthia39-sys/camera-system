@@ -175,3 +175,6 @@ def test_windows_port_contains_required_launch_files():
     assert "3DGSviewer\\q3dviewer" in run_script
     assert "platform.architecture" in install_script
     assert "64bit" in install_script
+    assert "Set-Location $repoRoot" in run_script
+    smoke_script = (windows_port / "smoke_test.ps1").read_text(encoding="utf-8")
+    assert "Set-Location $repoRoot" in smoke_script
