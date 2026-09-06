@@ -33,4 +33,6 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
-        run: .\windows_port\smoke_test.ps1
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass
+          .\windows_port\smoke_test.ps1
