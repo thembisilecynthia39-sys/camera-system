@@ -1,0 +1,36 @@
+name: Windows Qt shell
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/windows-qt-shell.yml"
+      - "windows_port/**"
+      - "src/camera_system_app/**"
+      - "Tx_Rx/**"
+      - "3DGSviewer/q3dviewer/**"
+
+jobs:
+  windows-qt-shell:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 x64
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Install Windows Qt shell
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass
+          .\windows_port\install.ps1
+
+      - name: Run Windows Qt shell smoke test
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .\windows_port\smoke_test.ps1

@@ -178,3 +178,14 @@ def test_windows_port_contains_required_launch_files():
     assert "Set-Location $repoRoot" in run_script
     smoke_script = (windows_port / "smoke_test.ps1").read_text(encoding="utf-8")
     assert "Set-Location $repoRoot" in smoke_script
+
+
+def test_windows_ci_runs_the_real_shell_smoke_test():
+    workflow = PROJECT_ROOT / ".github" / "workflows" / "windows-qt-shell.yml"
+
+    assert workflow.is_file()
+    content = workflow.read_text(encoding="utf-8")
+    assert "windows-latest" in content
+    assert "architecture: x64" in content
+    assert ".\\windows_port\\install.ps1" in content
+    assert ".\\windows_port\\smoke_test.ps1" in content
