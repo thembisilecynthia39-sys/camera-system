@@ -24,5 +24,8 @@ Set-ExecutionPolicy -Scope Process Bypass
 `smoke_test.ps1` 会自动启动并关闭 Qt 窗口，用于确认 Python、PySide6 和应用
 外壳可以正常组合。通过后再执行 `run.ps1` 打开主窗口。
 
+q3dviewer 在启动脚本中直接从源码目录加载，不会在这个阶段触发可选 CUDA
+扩展编译。
+
 本阶段的目标是先让主窗口在 Windows 11 上运行起来；摄像头采集、Jetson
 GStreamer/CUDA、TensorRT 和完整重建链路仍保持关闭，后续再单独适配。

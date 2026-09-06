@@ -34,8 +34,7 @@ if ($LASTEXITCODE -ne 0) {
 
 foreach ($packageRoot in @(
     $repoRoot,
-    (Join-Path $repoRoot "Tx_Rx"),
-    (Join-Path $repoRoot "3DGSviewer\q3dviewer")
+    (Join-Path $repoRoot "Tx_Rx")
 )) {
     Write-Host "安装本地 Python 包：$packageRoot"
     & $pythonExe -m pip install --editable $packageRoot
@@ -44,6 +43,9 @@ foreach ($packageRoot in @(
     }
 }
 
+# q3dviewer is kept on PYTHONPATH by run.ps1/smoke_test.ps1.  Its legacy
+# setup.py can compile an optional CUDA extension when a CUDA toolkit happens
+# to be installed, which is unnecessary for the no-hardware Qt shell.
 Write-Host "Windows Qt 外壳安装完成。"
 Write-Host "下一步运行：.\windows_port\smoke_test.ps1 或 .\windows_port\run.ps1"
 exit 0

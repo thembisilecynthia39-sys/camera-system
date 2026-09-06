@@ -166,7 +166,10 @@ def test_windows_port_contains_required_launch_files():
     assert "opencv-contrib-python" in requirements
     assert "requirements/jetson.txt" not in requirements
 
+    install_script = (windows_port / "install.ps1").read_text(encoding="utf-8")
     run_script = (windows_port / "run.ps1").read_text(encoding="utf-8")
     assert "--no-hardware" in run_script
     assert "camera_system_app" in run_script
     assert "Scripts\\python.exe" in run_script
+    assert "3DGSviewer\\q3dviewer" not in install_script
+    assert "3DGSviewer\\q3dviewer" in run_script
