@@ -46,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="以窗口模式启动，不自动最大化",
     )
     parser.add_argument(
+        "--no-hardware",
+        action="store_true",
+        help="不初始化摄像头等硬件服务，只启动 Qt 外壳",
+    )
+    parser.add_argument(
         "--smoke-test-ms",
         type=int,
         help=argparse.SUPPRESS,
@@ -74,6 +79,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             context,
             smoke_test_ms=args.smoke_test_ms,
             force_windowed=args.windowed,
+            initialize_hardware=not args.no_hardware,
         )
     except Exception as exc:
         logging.getLogger("camera_system_app.main").exception(

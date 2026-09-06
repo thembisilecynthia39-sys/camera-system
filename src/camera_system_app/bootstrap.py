@@ -48,6 +48,15 @@ def build_context(
 def _ensure_qt_api(paths: AppPaths) -> None:
     """Expose the verified Jetson compatibility layer when PySide6 is absent."""
 
+    # Windows uses the real PySide6 wheel.  The source tree also contains a
+    # PySide6-named compatibility shim backed by PyQt5 for JetPack, so adding
+    # that source directory before resolving PySide6 would shadow the Windows
+    # package.
+    if sys.platform == "win32":
+        if importlib.util.find_spec("PySide6") is None:
+            raise ImportError("Windows Qt shell requires the PySide6 package")
+        return
+
     multiwebcam_root = paths.project_root / "multiwebcam"
     multiwebcam_source = multiwebcam_root / "src"
     jetson_site_packages = (
@@ -72,8 +81,9 @@ def run_gui(
     context: AppContext,
     smoke_test_ms: Optional[int] = None,
     force_windowed: bool = False,
+    initialize_hardware: bool = True,
 ) -> int:
-    """Create and run the Qt shell without initializing optional hardware."""
+    """Create and run the Qt shell with optional hardware initialization."""
 
     _ensure_qt_api(context.paths)
     for variable in (
@@ -101,12 +111,10 @@ def run_gui(
     QSurfaceFormat.setDefaultFormat(surface_format)
 
     from camera_system_app.ui.bindings import ApplicationBindings
-    from camera_system_app.ui.capture_bindings import CaptureBindings
     from camera_system_app.ui.main_window import MainWindow
     from camera_system_app.ui.reconstruction_bindings import ReconstructionBindings
     from camera_system_app.ui.viewer_bindings import ViewerBindings
     from camera_system_app.ui.theme import application_stylesheet
-    from camera_system_app.infrastructure.adapters import MultiWebcamCaptureAdapter
     from camera_system_app.application.reconstruction_service import ReconstructionWorkflow
     from camera_system_app.infrastructure.reconstruction_repository import (
         ReconstructionJobRepository,
@@ -187,7 +195,19 @@ def run_gui(
                 "界面冒烟测试：未初始化摄像头",
             )
         )
+    elif not initialize_hardware:
+        from camera_system_app.domain import CaptureRuntimeState, CaptureRuntimeStatus
+
+        window.capture_page.set_runtime_state(
+            CaptureRuntimeState(
+                CaptureRuntimeStatus.UNAVAILABLE,
+                "Qt 外壳模式：未初始化摄像头服务。",
+            )
+        )
     else:
+        from camera_system_app.ui.capture_bindings import CaptureBindings
+        from camera_system_app.infrastructure.adapters import MultiWebcamCaptureAdapter
+
         try:
             capture_adapter = MultiWebcamCaptureAdapter(
                 context.paths.project_root,

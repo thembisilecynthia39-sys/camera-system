@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import QObject, QTimer
 
 from camera_system_app.application.controller import ApplicationController
-from camera_system_app.infrastructure.adapters import MultiWebcamCaptureAdapter
 from camera_system_app.ui.main_window import MainWindow
+
+if TYPE_CHECKING:
+    from camera_system_app.infrastructure.adapters import MultiWebcamCaptureAdapter
 
 
 class CaptureBindings(QObject):
