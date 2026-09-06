@@ -27,6 +27,12 @@ def _xdg_path(
     return Path(value).expanduser().resolve() if value else fallback
 
 
+def _is_windows_environment(environment: Mapping[str, str]) -> bool:
+    """Detect Windows both natively and in deterministic environment tests."""
+
+    return os.name == "nt" or environment.get("OS", "").lower() == "windows_nt"
+
+
 @dataclass(frozen=True)
 class AppPaths:
     """All paths used by the shell and its future service adapters."""
@@ -58,16 +64,39 @@ class AppPaths:
             else None
         )
 
-        home = Path(env.get("HOME", str(Path.home()))).expanduser().resolve()
-        config_home = _xdg_path(env, "XDG_CONFIG_HOME", home / ".config")
-        data_home = _xdg_path(env, "XDG_DATA_HOME", home / ".local" / "share")
-        state_home = _xdg_path(env, "XDG_STATE_HOME", home / ".local" / "state")
-        cache_home = _xdg_path(env, "XDG_CACHE_HOME", home / ".cache")
+        windows = _is_windows_environment(env)
+        if windows:
+            home_value = (
+                env.get("USERPROFILE")
+                or env.get("HOME")
+                or str(Path.home())
+            )
+        else:
+            home_value = env.get("HOME", str(Path.home()))
+        home = Path(home_value).expanduser().resolve()
 
-        config_dir = config_home / APP_SLUG
-        data_dir = data_home / APP_SLUG
-        state_dir = state_home / APP_SLUG
-        cache_dir = cache_home / APP_SLUG
+        if windows:
+            profile = Path(env.get("USERPROFILE", str(home))).expanduser().resolve()
+            roaming_home = Path(
+                env.get("APPDATA", str(profile / "AppData" / "Roaming"))
+            ).expanduser().resolve()
+            local_home = Path(
+                env.get("LOCALAPPDATA", str(profile / "AppData" / "Local"))
+            ).expanduser().resolve()
+            config_dir = roaming_home / APP_SLUG
+            data_dir = local_home / APP_SLUG
+            state_dir = data_dir
+            cache_dir = data_dir / "cache"
+        else:
+            config_home = _xdg_path(env, "XDG_CONFIG_HOME", home / ".config")
+            data_home = _xdg_path(env, "XDG_DATA_HOME", home / ".local" / "share")
+            state_home = _xdg_path(env, "XDG_STATE_HOME", home / ".local" / "state")
+            cache_home = _xdg_path(env, "XDG_CACHE_HOME", home / ".cache")
+
+            config_dir = config_home / APP_SLUG
+            data_dir = data_home / APP_SLUG
+            state_dir = state_home / APP_SLUG
+            cache_dir = cache_home / APP_SLUG
 
         requested_root = project_root or env.get("CAMERA_SYSTEM_PROJECT_ROOT")
         if requested_root:
@@ -103,4 +132,3 @@ class AppPaths:
 
         for path in (self.config_dir, self.data_dir, self.state_dir, self.cache_dir, self.log_dir):
             path.mkdir(parents=True, exist_ok=True)
-

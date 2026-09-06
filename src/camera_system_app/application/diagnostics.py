@@ -132,13 +132,18 @@ class DiagnosticService:
             "Python 项目依赖",
             DiagnosticStatus.PASS,
             "核心及可选项目依赖可用",
-            "JetPack 系统组件保持原生版本",
+            (
+                "Windows 桌面依赖已检查"
+                if platform.system().lower() == "windows"
+                else "JetPack 系统组件保持原生版本"
+            ),
         )
 
     def _qt_check(self) -> DiagnosticCheck:
         pyside = importlib.util.find_spec("PySide6")
         pyqt = importlib.util.find_spec("PyQt5")
         bundled_shim = self.paths.project_root / "multiwebcam" / "src" / "PySide6"
+        is_windows = platform.system().lower() == "windows"
         if pyside is not None:
             try:
                 from PySide6.QtCore import qVersion
@@ -152,7 +157,7 @@ class DiagnosticService:
                 "PySide6 API 可用（Qt {}）".format(qt_version),
                 str(pyside.origin or ""),
             )
-        if bundled_shim.is_dir() and pyqt is not None:
+        if not is_windows and bundled_shim.is_dir() and pyqt is not None:
             return DiagnosticCheck(
                 "Qt 绑定",
                 DiagnosticStatus.PASS,
@@ -183,9 +188,17 @@ class DiagnosticService:
             "缺少: " + ", ".join(missing),
         )
 
-    def _opencv_check(self) -> DiagnosticCheck:
+    def _opencv_check(self, platform_name=None) -> DiagnosticCheck:
         try:
             import cv2
+
+            if (platform_name or platform.system()).lower() == "windows":
+                return DiagnosticCheck(
+                    "OpenCV",
+                    DiagnosticStatus.PASS,
+                    "Windows OpenCV 可用",
+                    str(cv2.__file__),
+                )
 
             build = cv2.getBuildInformation()
             has_gstreamer = any(
@@ -210,7 +223,22 @@ class DiagnosticService:
                 str(exc),
             )
 
-    def _graphics_check(self) -> DiagnosticCheck:
+    def _graphics_check(self, platform_name=None) -> DiagnosticCheck:
+        platform_name = platform_name or platform.system()
+        if platform_name.lower() == "windows":
+            opengl32 = ctypes.util.find_library("opengl32")
+            plugin_path = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH", "")
+            detail = "opengl32={} · Qt平台插件={}".format(
+                opengl32 or "未发现",
+                plugin_path or "由 Qt 自动发现",
+            )
+            return DiagnosticCheck(
+                "OpenGL",
+                DiagnosticStatus.PASS if opengl32 else DiagnosticStatus.WARNING,
+                "Windows OpenGL 库可定位" if opengl32 else "Windows OpenGL 库不完整",
+                detail,
+            )
+
         gl = ctypes.util.find_library("GL")
         egl = ctypes.util.find_library("EGL")
         plugin_path = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH", "")
@@ -227,7 +255,15 @@ class DiagnosticService:
             detail,
         )
 
-    def _camera_check(self) -> DiagnosticCheck:
+    def _camera_check(self, platform_name=None) -> DiagnosticCheck:
+        if (platform_name or platform.system()).lower() == "windows":
+            return DiagnosticCheck(
+                "摄像头",
+                DiagnosticStatus.WARNING,
+                "Windows 外壳模式未初始化摄像头",
+                "第一阶段只验证 Qt 外壳；摄像头采集暂未启用。",
+            )
+
         devices = sorted(Path("/dev").glob("video*"))
         if devices:
             return DiagnosticCheck(

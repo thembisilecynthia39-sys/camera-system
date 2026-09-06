@@ -1,0 +1,49 @@
+$ErrorActionPreference = "Stop"
+
+$portRoot = (Resolve-Path $PSScriptRoot).Path
+$repoRoot = (Resolve-Path (Join-Path $portRoot "..")).Path
+$pythonLauncher = Get-Command py -ErrorAction SilentlyContinue
+
+if ($null -eq $pythonLauncher) {
+    Write-Error "未找到 Python 启动器 py，请先安装 Python 3.11 x64。"
+    exit 1
+}
+
+$venvDir = Join-Path $portRoot ".venv"
+$pythonExe = Join-Path $venvDir "Scripts\python.exe"
+
+if (-not (Test-Path $pythonExe)) {
+    Write-Host "创建 Windows Python 3.11 虚拟环境：$venvDir"
+    & $pythonLauncher.Source -3.11 -m venv $venvDir
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
+Write-Host "升级 pip"
+& $pythonExe -m pip install --upgrade pip
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+Write-Host "安装 Windows Qt 外壳依赖"
+& $pythonExe -m pip install -r (Join-Path $portRoot "requirements.txt")
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+
+foreach ($packageRoot in @(
+    $repoRoot,
+    (Join-Path $repoRoot "Tx_Rx"),
+    (Join-Path $repoRoot "3DGSviewer\q3dviewer")
+)) {
+    Write-Host "安装本地 Python 包：$packageRoot"
+    & $pythonExe -m pip install --editable $packageRoot
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
+
+Write-Host "Windows Qt 外壳安装完成。"
+Write-Host "下一步运行：.\windows_port\smoke_test.ps1 或 .\windows_port\run.ps1"
+exit 0

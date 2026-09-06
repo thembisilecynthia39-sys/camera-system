@@ -70,6 +70,21 @@ def test_windows_camera_diagnostic_does_not_scan_dev(monkeypatch):
     assert "Windows" in check.summary
 
 
+def test_windows_opencv_diagnostic_does_not_require_gstreamer(monkeypatch):
+    fake_cv2 = SimpleNamespace(
+        __version__="4.10.0",
+        __file__="C:/venv/Lib/site-packages/cv2/cv2.pyd",
+    )
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+    service = DiagnosticService(SimpleNamespace(), SimpleNamespace())
+
+    check = service._opencv_check(platform_name="Windows")
+
+    assert check.status is DiagnosticStatus.PASS
+    assert "Windows" in check.summary
+    assert "GStreamer" not in check.summary
+
+
 def test_no_hardware_shell_starts(tmp_path):
     environment = os.environ.copy()
     environment.update(
