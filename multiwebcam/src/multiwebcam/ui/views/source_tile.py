@@ -47,6 +47,7 @@ class SourceTile(QFrame):
         self._source_id = source_id
         self._display_index = display_index or source_id + 1
         self._ignored = ignore
+        self._connected = False
         self.setObjectName("cameraTile")
         self.setProperty("ignored", "true" if ignore else "false")
         self.setMinimumSize(0, 0)
@@ -62,7 +63,7 @@ class SourceTile(QFrame):
         # Header: state, source identity, resolution and actions.
         self._state_dot = QFrame()
         self._state_dot.setObjectName("cameraStateDot")
-        self._state_dot.setProperty("status", "good")
+        self._state_dot.setProperty("status", "muted")
         self._state_dot.setFixedSize(10, 10)
         self._camera_chip = QLabel(self._camera_title())
         self._camera_chip.setObjectName("cameraChip")
@@ -71,9 +72,9 @@ class SourceTile(QFrame):
         self._name_label.setVisible(bool(self._name_label.text()))
         self._resolution_label = QLabel("")
         self._resolution_label.setObjectName("captionLabel")
-        self._state_chip = QLabel("在线")
+        self._state_chip = QLabel("未连接")
         self._state_chip.setObjectName("stateChip")
-        self._state_chip.setProperty("status", "online")
+        self._state_chip.setProperty("status", "muted")
 
         self._ignore_cb = check_box("忽略")
         self._ignore_cb.setObjectName("ignoreToggle")
@@ -142,13 +143,6 @@ class SourceTile(QFrame):
         metric_layout.addWidget(self._stats_label)
         metric_layout.addWidget(self._jitter_label)
         metric_layout.addWidget(self._quality_label)
-        self._sharp_chip = QLabel("S--")
-        self._exposure_chip = QLabel("B--")
-        self._feature_chip = QLabel("F--")
-        for chip in (self._sharp_chip, self._exposure_chip, self._feature_chip):
-            chip.setObjectName("parameterChip")
-            chip.setProperty("level", "muted")
-            metric_layout.addWidget(chip)
         metric_layout.addStretch()
         metric_layout.addWidget(self._queue_label)
         metric_layout.addWidget(self._ignore_cb)
@@ -161,8 +155,6 @@ class SourceTile(QFrame):
         self._resolution_label.setVisible(not compact)
         self._quality_label.setVisible(not compact)
         self._jitter_label.setVisible(not compact)
-        for chip in (self._sharp_chip, self._exposure_chip, self._feature_chip):
-            chip.setVisible(not compact)
         self._focus_btn.setText("设置" if compact else "画质设置")
         self._more_btn.setVisible(not compact)
 
@@ -179,17 +171,22 @@ class SourceTile(QFrame):
         self._display_index = display_index
         self._camera_chip.setText(self._camera_title())
 
+    def set_connected(self, connected: bool) -> None:
+        """Update the tile's connection state without changing quality data."""
+        self._connected = connected
+        if self._ignored:
+            return
+        self._state_chip.setText("在线" if connected else "未连接")
+        self._state_chip.setProperty("status", "online" if connected else "muted")
+        self._state_dot.setProperty("status", "good" if connected else "muted")
+        self._repolish(self._state_chip)
+        self._repolish(self._state_dot)
+
     def display_frame(self, pixmap: QPixmap) -> None:
         """Update the displayed frame. No-op when ignored."""
         if self._ignored:
             return
-        if self._state_chip.text() in {"离线", "不可用"}:
-            self._state_chip.setText("在线")
-            self._state_chip.setProperty("status", "online")
-            self._state_chip.style().unpolish(self._state_chip)
-            self._state_chip.style().polish(self._state_chip)
-            self._state_dot.setProperty("status", "good")
-            self._repolish(self._state_dot)
+        self.set_connected(True)
         self._frame_label.display_pixmap(pixmap)
 
     def update_stats(self, fps: float, jitter_ms: float = 0.0) -> None:
@@ -199,27 +196,20 @@ class SourceTile(QFrame):
 
     def update_quality(self, summary: str, level: str) -> None:
         """Update realtime capture quality display."""
-        quality, sharp, exposure, feature = _quality_parts(summary)
+        quality = summary.split("|", 1)[0].strip() or "--"
+        quality = {"GOOD": "良好", "WARN": "警告", "BAD": "较差"}.get(quality, quality)
         self._quality_label.setText(f"质量: {quality}")
         self._quality_label.setToolTip(summary)
         visual_level = level if level in {"good", "warn", "bad"} else "muted"
         self._quality_label.setProperty("level", visual_level)
         self._repolish(self._quality_label)
-        if not self._ignored:
+        if self._connected and not self._ignored:
             state_text = {"good": "在线", "warn": "警告", "bad": "严重"}.get(visual_level, "在线")
             self._state_chip.setText(state_text)
             self._state_chip.setProperty("status", visual_level)
             self._state_dot.setProperty("status", visual_level)
             self._repolish(self._state_chip)
             self._repolish(self._state_dot)
-        for chip, value in (
-            (self._sharp_chip, sharp),
-            (self._exposure_chip, exposure),
-            (self._feature_chip, feature),
-        ):
-            chip.setText(value)
-            chip.setProperty("level", visual_level)
-            self._repolish(chip)
 
     def set_queue_visible(self, visible: bool) -> None:
         """Show/hide queue label based on recording state."""
@@ -246,6 +236,7 @@ class SourceTile(QFrame):
 
     def set_error(self, message: str) -> None:
         """Show error state (e.g., disconnected)."""
+        self._connected = False
         self._frame_label.setText(message)
         self._stats_label.setText("--")
         self._state_chip.setText("离线")
@@ -297,9 +288,7 @@ class SourceTile(QFrame):
             self._focus_btn.setEnabled(False)
         else:
             self._frame_label.setText("")
-            self._state_chip.setText("在线")
-            self._state_chip.setProperty("status", "online")
-            self._state_dot.setProperty("status", "good")
+            self.set_connected(self._connected)
             self._frame_label.setProperty("ignored", "false")
             self._focus_btn.setEnabled(True)
         self._repolish(self._frame_label)
@@ -322,36 +311,3 @@ def _friendly_label(label: str) -> str:
     if not normalized or _TECHNICAL_LABEL_RE.match(normalized):
         return ""
     return normalized
-
-
-def _compact_quality_summary(summary: str) -> str:
-    """Shorten detailed quality text so tiles do not grow horizontally."""
-    parts = [part.strip() for part in summary.split("|")]
-    if not parts:
-        return "--"
-
-    level = parts[0]
-    compact_parts = [_zh_quality_level(level)]
-    for part in parts[1:]:
-        if part.startswith("sharp "):
-            compact_parts.append("S" + part.split(" ", 1)[1])
-        elif part.startswith("exp "):
-            compact_parts.append("B" + part.split(" ", 1)[1])
-        elif part.startswith("feat "):
-            compact_parts.append("F" + part.split(" ", 1)[1])
-    return " ".join(compact_parts[:4])
-
-
-def _quality_parts(summary: str) -> tuple[str, str, str, str]:
-    """Return the quality label and three compact metric chips."""
-    compact = _compact_quality_summary(summary).split()
-    values = compact + ["S--", "B--", "F--"]
-    return values[0], values[1], values[2], values[3]
-
-
-def _zh_quality_level(level: str) -> str:
-    return {
-        "GOOD": "良好",
-        "WARN": "警告",
-        "BAD": "较差",
-    }.get(level, level)
