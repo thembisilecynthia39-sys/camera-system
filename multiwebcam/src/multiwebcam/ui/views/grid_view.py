@@ -81,6 +81,7 @@ class GridView(QWidget):
         super().__init__(parent)
         self._capture_only = capture_only
         self._tiles: dict[int, SourceTile] = {}
+        self._connected_source_ids: set[int] = set()
         self._errored_source_ids: set[int] = set()
         self._ignored_source_ids: set[int] = set()
         self._quality_alerts: list[tuple[str, str]] = []
@@ -1162,6 +1163,7 @@ class GridView(QWidget):
         tile.focus_requested.connect(lambda sid=source_id: self.focus_requested.emit(sid))
         tile.ignore_toggled.connect(lambda ignored, sid=source_id: self._on_tile_ignore_toggled(sid, ignored))
         self._tiles[source_id] = tile
+        self._connected_source_ids.discard(source_id)
         self._errored_source_ids.discard(source_id)
         if ignore:
             self._ignored_source_ids.add(source_id)
@@ -1171,7 +1173,7 @@ class GridView(QWidget):
         self._refresh_camera_status()
 
     def _refresh_camera_status(self) -> None:
-        connected = len(self._tiles) - len(self._errored_source_ids)
+        connected = len(self._connected_source_ids)
         self._system_status.set_camera_count(max(0, connected))
         self._device_value.setText(f"{max(0, connected)} 路摄像头")
         self._refresh_alerts()
@@ -1269,6 +1271,7 @@ class GridView(QWidget):
         for source_id, pixmap in frames.items():
             if source_id in self._tiles:
                 self._tiles[source_id].display_frame(pixmap)
+                self.set_source_connected(source_id, True)
 
     def update_stats(self, stats: dict[int, CameraStats]) -> None:
         """Update stats for multiple sources."""
@@ -1521,16 +1524,30 @@ class GridView(QWidget):
         if tile is not None:
             tile.set_error(message)
             tile.set_focus_enabled(False, reason="不可用")
+            self._connected_source_ids.discard(source_id)
             self._errored_source_ids.add(source_id)
             self._refresh_camera_status()
+
+    def set_source_connected(self, source_id: int, connected: bool) -> None:
+        """Synchronize one tile and the global camera count with connection state."""
+        tile = self._tiles.get(source_id)
+        if tile is None:
+            return
+        if connected:
+            self._connected_source_ids.add(source_id)
+            self._errored_source_ids.discard(source_id)
+            tile.set_focus_enabled(True)
+        else:
+            self._connected_source_ids.discard(source_id)
+        tile.set_connected(connected)
+        self._refresh_camera_status()
 
     def clear_source_error(self, source_id: int) -> None:
         """Mark a source as connected again after a hotplug refresh."""
         if source_id not in self._tiles or source_id not in self._errored_source_ids:
             return
         self._errored_source_ids.discard(source_id)
-        self._tiles[source_id].set_focus_enabled(True)
-        self._refresh_camera_status()
+        self.set_source_connected(source_id, True)
 
     def set_storage_available(self, available_bytes: int) -> None:
         self._system_status.set_storage_available(available_bytes)
