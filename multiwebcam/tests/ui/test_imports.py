@@ -471,6 +471,136 @@ def test_capture_coordinator_uses_first_usb2_source_as_initial_480p_anchor(
     }
 
 
+def test_capture_coordinator_lowers_three_usb2_sources_on_shared_hub(
+    tmp_path, monkeypatch
+):
+    import multiwebcam.ui.coordinator as coordinator_module
+
+    repo = ProfileRepository(tmp_path)
+    buses = [
+        "usb-3610000.xhci-1.3",
+        "usb-3610000.xhci-2.2.1",
+        "usb-3610000.xhci-2.2.2",
+        "usb-3610000.xhci-2.2.3",
+    ]
+    for source_id, bus in enumerate(buses):
+        repo.save(SourceProfile.with_defaults(source_id, bus).with_resolution((1280, 720)))
+
+    discovered = [
+        FrameSourceOptions(
+            path=f"/dev/video{source_id}",
+            model="Camera",
+            driver="uvcvideo",
+            bus_info=bus,
+            modes=(VideoMode("MJPG", 1280, 720, 30.0),),
+            link_speed_mbps=5000 if source_id == 0 else 480,
+        )
+        for source_id, bus in enumerate(buses)
+    ]
+
+    class _FakeSession:
+        def __init__(self, frame_sources, recording_settings=None):
+            self.active_device_paths = [source.device_path for source in frame_sources]
+
+    monkeypatch.setattr(coordinator_module, "CaptureSession", _FakeSession)
+    coordinator = CaptureCoordinator(tmp_path)
+    coordinator.initialize(discovered=discovered)
+
+    runtime = {
+        source_id: config.resolution
+        for source_id, config in coordinator._runtime_configs.items()
+    }
+    assert runtime == {
+        0: (1280, 720),
+        1: (640, 480),
+        2: (640, 480),
+        3: (640, 480),
+    }
+
+
+def test_capture_coordinator_keeps_two_usb2_sources_high_resolution_on_shared_hub(
+    tmp_path, monkeypatch
+):
+    import multiwebcam.ui.coordinator as coordinator_module
+
+    repo = ProfileRepository(tmp_path)
+    buses = [
+        "usb-3610000.xhci-1.3",
+        "usb-3610000.xhci-2.2.1",
+        "usb-3610000.xhci-2.2.2",
+    ]
+    for source_id, bus in enumerate(buses):
+        repo.save(SourceProfile.with_defaults(source_id, bus).with_resolution((1280, 720)))
+
+    discovered = [
+        FrameSourceOptions(
+            path=f"/dev/video{source_id}",
+            model="Camera",
+            driver="uvcvideo",
+            bus_info=bus,
+            modes=(VideoMode("MJPG", 1280, 720, 30.0),),
+            link_speed_mbps=5000 if source_id == 0 else 480,
+        )
+        for source_id, bus in enumerate(buses)
+    ]
+
+    class _FakeSession:
+        def __init__(self, frame_sources, recording_settings=None):
+            self.active_device_paths = [source.device_path for source in frame_sources]
+
+    monkeypatch.setattr(coordinator_module, "CaptureSession", _FakeSession)
+    coordinator = CaptureCoordinator(tmp_path)
+    coordinator.initialize(discovered=discovered)
+
+    assert {
+        source_id: config.resolution
+        for source_id, config in coordinator._runtime_configs.items()
+    } == {
+        0: (1280, 720),
+        1: (1280, 720),
+        2: (1280, 720),
+    }
+
+
+def test_capture_coordinator_retries_failed_high_source_at_low_resolution(
+    tmp_path, monkeypatch
+):
+    import multiwebcam.ui.coordinator as coordinator_module
+
+    profile = SourceProfile.with_defaults(1, "usb-3610000.xhci-2.2.3").with_resolution(
+        (1280, 720)
+    )
+    info = SourceInfo(1, "/dev/video7", profile, options=None, error="USB bandwidth")
+
+    class _FakeSession:
+        is_recording = False
+        active_device_paths = []
+        startup_errors = {"/dev/video7": "USB bandwidth"}
+
+        def add_source(self, source):
+            assert source._config.resolution == (640, 480)
+            self.active_device_paths.append(source.device_path)
+
+    class _FakeFrameSource:
+        def __init__(self, device_path, config):
+            self.device_path = device_path
+            self._config = config
+
+    coordinator = CaptureCoordinator(tmp_path)
+    coordinator._session = _FakeSession()
+    coordinator._sources = {1: info}
+    coordinator._runtime_configs = {
+        1: FrameSourceConfig(resolution=(1280, 720), fps=30, pixel_format="mjpeg")
+    }
+    monkeypatch.setattr(coordinator_module, "FrameSource", _FakeFrameSource)
+
+    coordinator._retry_failed_sources_at_low_resolution()
+
+    assert coordinator._runtime_configs[1].resolution == (640, 480)
+    assert coordinator.sources[1].error is None
+    assert coordinator.session.active_device_paths == ["/dev/video7"]
+
+
 def test_capture_coordinator_downgrades_third_720p_source_on_same_usb_root(tmp_path):
     coordinator = CaptureCoordinator(tmp_path)
 
@@ -671,6 +801,87 @@ def test_capture_coordinator_rebinds_profiles_when_topology_changed(tmp_path, mo
     ]
 
 
+def test_capture_coordinator_rebinds_usb2_low_profile_away_from_usb3(
+    tmp_path, monkeypatch
+):
+    import multiwebcam.ui.coordinator as coordinator_module
+
+    repo = ProfileRepository(tmp_path)
+    repo.save(
+        SourceProfile.with_defaults(0, "usb-old-0")
+        .with_resolution((1280, 720))
+        .with_ignore(False)
+    )
+    repo.save(
+        SourceProfile.with_defaults(1, "usb-old-1")
+        .with_resolution((640, 480))
+        .with_ignore(False)
+    )
+    repo.save(
+        SourceProfile.with_defaults(2, "usb-old-2")
+        .with_resolution((1280, 720))
+        .with_ignore(False)
+    )
+    repo.save(
+        SourceProfile.with_defaults(3, "usb-old-3")
+        .with_resolution((1280, 720))
+        .with_ignore(False)
+    )
+
+    discovered = [
+        FrameSourceOptions(
+            path="/dev/video1",
+            model="USB2 Camera A",
+            driver="uvcvideo",
+            bus_info="usb-new-2.2.1",
+            modes=(VideoMode("MJPG", 1280, 720, 30.0),),
+            link_speed_mbps=480,
+        ),
+        FrameSourceOptions(
+            path="/dev/video4",
+            model="USB3 Camera",
+            driver="uvcvideo",
+            bus_info="usb-new-1.3",
+            modes=(VideoMode("MJPG", 1280, 720, 30.0),),
+            link_speed_mbps=5000,
+        ),
+        FrameSourceOptions(
+            path="/dev/video6",
+            model="USB2 Camera B",
+            driver="uvcvideo",
+            bus_info="usb-new-2.2.2",
+            modes=(VideoMode("MJPG", 1280, 720, 30.0),),
+            link_speed_mbps=480,
+        ),
+        FrameSourceOptions(
+            path="/dev/video8",
+            model="USB2 Camera C",
+            driver="uvcvideo",
+            bus_info="usb-new-2.2.3",
+            modes=(VideoMode("MJPG", 1280, 720, 30.0),),
+            link_speed_mbps=480,
+        ),
+    ]
+
+    class _FakeSession:
+        def __init__(self, frame_sources, recording_settings=None):
+            self.active_device_paths = [source.device_path for source in frame_sources]
+
+    monkeypatch.setattr(coordinator_module, "CaptureSession", _FakeSession)
+
+    coordinator = CaptureCoordinator(tmp_path)
+    coordinator.initialize(discovered=discovered)
+
+    assert coordinator.sources[1].options is not None
+    assert coordinator.sources[1].options.link_speed_mbps == 480
+    assert any(
+        info.options is not None
+        and info.options.link_speed_mbps == 5000
+        and info.profile.resolution == (1280, 720)
+        for info in coordinator.sources.values()
+    )
+
+
 def test_source_tile_construction(qapp):
     """SourceTile can be constructed with source_id and label."""
     tile = SourceTile(source_id=0, label="Test Camera")
@@ -680,6 +891,28 @@ def test_source_tile_construction(qapp):
     assert tile._frame_label is not None
     assert tile._name_label.text() == "Test Camera"
     assert tile._focus_btn is not None
+
+
+def test_source_tile_starts_unconnected_and_quality_does_not_fake_online(qapp):
+    tile = SourceTile(source_id=0, label="Test Camera")
+
+    assert tile._state_chip.text() == "未连接"
+    tile.update_quality("GOOD | sharp 80 | exp 90 | feat 100", "good")
+    assert tile._state_chip.text() == "未连接"
+
+    tile.set_connected(True)
+    assert tile._state_chip.text() == "在线"
+    tile.set_connected(False)
+    assert tile._state_chip.text() == "未连接"
+
+
+def test_source_tile_does_not_render_sbf_parameter_chips(qapp):
+    tile = SourceTile(source_id=0, label="Test Camera")
+
+    assert not tile.findChildren(QLabel, "parameterChip")
+    assert not hasattr(tile, "_sharp_chip")
+    assert not hasattr(tile, "_exposure_chip")
+    assert not hasattr(tile, "_feature_chip")
 
 
 def test_source_tile_hides_default_technical_label(qapp):
@@ -751,12 +984,26 @@ def test_grid_view_refreshes_camera_count_when_source_recovers(qapp):
     view = GridView()
     for source_id in range(4):
         view.add_source(source_id, f"Camera {source_id}")
+        view.set_source_connected(source_id, True)
 
+    assert view._system_status.cameras._label.text() == "4 路摄像头"
     view.set_source_error(3, "Disconnected")
     assert view._system_status.cameras._label.text() == "3 路摄像头"
 
     view.clear_source_error(3)
     assert view._system_status.cameras._label.text() == "4 路摄像头"
+
+
+def test_grid_view_does_not_count_tiles_as_connected_cameras(qapp):
+    view = GridView()
+    view.add_source(0, "Camera 0")
+
+    assert view._tiles[0]._state_chip.text() == "未连接"
+    assert view._system_status.cameras._label.text() == "0 路摄像头"
+
+    view.display_frames({0: QPixmap(16, 16)})
+    assert view._tiles[0]._state_chip.text() == "在线"
+    assert view._system_status.cameras._label.text() == "1 路摄像头"
 
 
 def test_grid_view_alert_reports_disconnected_camera_count(qapp):
