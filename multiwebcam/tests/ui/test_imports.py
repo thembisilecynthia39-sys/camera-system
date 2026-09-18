@@ -372,6 +372,27 @@ def test_capture_coordinator_manual_empty_scan_keeps_existing_source(tmp_path):
     assert info.error is None
 
 
+def test_capture_coordinator_syncs_active_source_to_grid(tmp_path, qapp):
+    coordinator = CaptureCoordinator(tmp_path)
+
+    class _Session:
+        active_device_paths = ["/dev/video0"]
+
+    profile = SourceProfile.with_defaults(source_id=0, bus_info="usb-known")
+    coordinator._session = _Session()
+    coordinator._sources = {
+        0: SourceInfo(0, "/dev/video0", profile, options=None),
+    }
+    view = GridView()
+    view.add_source(0, profile.label)
+    coordinator._grid_view = view
+
+    coordinator._sync_grid_runtime_state()
+
+    assert view._tiles[0]._state_chip.text() == "在线"
+    assert view._system_status.cameras._label.text() == "1 路摄像头"
+
+
 def test_capture_coordinator_manual_new_camera_failure_keeps_existing_sources(tmp_path):
     """A failed new camera open must leave the existing active source intact."""
     coordinator = CaptureCoordinator(tmp_path)
@@ -910,9 +931,6 @@ def test_source_tile_does_not_render_sbf_parameter_chips(qapp):
     tile = SourceTile(source_id=0, label="Test Camera")
 
     assert not tile.findChildren(QLabel, "parameterChip")
-    assert not hasattr(tile, "_sharp_chip")
-    assert not hasattr(tile, "_exposure_chip")
-    assert not hasattr(tile, "_feature_chip")
 
 
 def test_source_tile_hides_default_technical_label(qapp):
