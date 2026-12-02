@@ -33,6 +33,8 @@ from multiwebcam.sources.discovery import (
     VideoMode,
     discover_frame_sources,
     get_frame_source_options,
+    usb_link_speed_mbps,
+    usb_shared_hub_bus,
     usb_root_bus,
 )
 from multiwebcam.sources.frame_packet import FramePacket
@@ -50,6 +52,8 @@ __all__ = [
     "frame_to_bgr",
     "get_control_value",
     "get_frame_source_options",
+    "usb_link_speed_mbps",
+    "usb_shared_hub_bus",
     "usb_root_bus",
     "parse_controls",
     "query_controls",

@@ -969,9 +969,11 @@ def app_stylesheet() -> str:
             border-right: 1px solid {Palette.BORDER};
             border-radius: 0;
         }}
-        QFrame#bottomStatusBar QFrame#statusBadge {{
+        QFrame#bottomStatusBar QFrame#statusBadge,
+        QFrame#bottomStatusBar QFrame#statusBadge:hover {{
+            background: transparent;
             border: none;
-            border-radius: {Radius.CONTROL}px;
+            border-radius: 0;
         }}
     """
 

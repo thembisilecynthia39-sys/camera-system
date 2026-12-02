@@ -26,6 +26,7 @@ class ApplicationBindings(QObject):
         self._logger = logging.getLogger("camera_system_app.ui.bindings")
 
         window.settings_page.save_requested.connect(self._save_settings)
+        window.settings_page.update_service_url_requested.connect(self._update_service_url)
         window.diagnostics_page.refresh_diagnostics_requested.connect(
             self.refresh_diagnostics
         )
@@ -41,6 +42,11 @@ class ApplicationBindings(QObject):
 
     def refresh_logs(self) -> None:
         self.window.diagnostics_page.set_log_text(self.controller.read_log_tail())
+
+    def _update_service_url(self, service_url: str) -> None:
+        values = self.controller.settings.as_dict()
+        values["wsl_service_url"] = service_url
+        self._save_settings(values)
 
     def _save_settings(self, values) -> None:
         try:

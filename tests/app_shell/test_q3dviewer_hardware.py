@@ -23,6 +23,24 @@ if HARDWARE_GL:
     QSurfaceFormat.setDefaultFormat(_format)
 
 
+@pytest.fixture(autouse=True)
+def dispose_test_gl_windows(qapp):
+    """Destroy GL windows between tests, before another context is current."""
+    if not HARDWARE_GL:
+        yield
+        return
+    import gc
+    from PySide6.QtCore import QCoreApplication, QEvent
+    before = set(qapp.topLevelWidgets())
+    yield
+    for widget in set(qapp.topLevelWidgets()) - before:
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    gc.collect()
+
+
 @pytest.mark.skipif(not HARDWARE_GL, reason="requires the Jetson X11 OpenGL session")
 def test_jetson_core_profile_renders_gaussian_ply(qapp, tmp_path):
     from OpenGL.GL import GL_RENDERER, GL_VERSION, glGetString
@@ -265,3 +283,130 @@ def test_jetson_core_profile_renders_gaussian_ply(qapp, tmp_path):
     adapter.release()
     assert not adapter.item.is_initialized()
     adapter.widget.close()
+
+
+@pytest.mark.skipif(not HARDWARE_GL, reason='requires desktop OpenGL')
+def test_sized_capture_allocates_color_depth_and_restores_widget(qapp):
+    from q3dviewer.base_glwidget import BaseGLWidget
+    from q3dviewer.render_target import RenderTarget
+    from OpenGL.GL import glClearColor, glClear, GL_COLOR_BUFFER_BIT
+    from PySide6.QtTest import QTest
+
+    widget = BaseGLWidget()
+    widget.resize(160, 120)
+    widget.show()
+    assert QTest.qWaitForWindowExposed(widget, 3000)
+    assert widget.isValid()
+    target = None
+    try:
+        widget.makeCurrent()
+        target = RenderTarget(32, 24)
+        target.bind()
+        glClearColor(0.25, 0.5, 0.75, 1.0)
+        glClear(GL_COLOR_BUFFER_BIT)
+        pixels = target.read_rgba()
+        np.testing.assert_allclose(pixels[0, 0], [64, 128, 191, 255], atol=1)
+        assert pixels.shape == (24, 32, 4)
+        target.release()
+        widget.set_color(np.array([0.25, 0.5, 0.75, 1.0]))
+        before = widget.get_camera_state()
+        frame = widget.render_to_array(48, 30)
+        assert frame.shape == (30, 48, 4)
+        np.testing.assert_allclose(frame[0, 0], [64, 128, 191, 255], atol=1)
+        assert widget.get_camera_state() == before
+        assert not widget.grabFramebuffer().isNull()
+    finally:
+        widget.makeCurrent()
+        target = None
+        widget.doneCurrent()
+        widget.close()
+
+
+@pytest.mark.skipif(not HARDWARE_GL, reason='requires desktop OpenGL')
+def test_capture_draws_new_gaussians_once_at_full_quality_and_restores_preview(qapp):
+    from q3dviewer.base_glwidget import BaseGLWidget
+    from q3dviewer.custom_items.gaussian_item import GaussianItem
+    from q3dviewer.utils.cloud_io import get_example_gs
+    from PySide6.QtTest import QTest
+
+    widget = BaseGLWidget()
+    item = GaussianItem(sort_backend='opengl')
+    widget.add_item(item)
+    widget.resize(200, 160)
+    widget.set_cam_position(center=[0, 0, 0], distance=4, euler=[0, 0, 0])
+    widget.show()
+    assert QTest.qWaitForWindowExposed(widget, 3000)
+    assert widget.isValid()
+    try:
+        data = get_example_gs()
+        item.set_data(gs_data=data.view(np.float32).reshape(len(data), -1))
+        item.set_interactive_preview(True, max_gaussians=2)
+        before = widget.get_camera_state()
+        first = widget.render_to_array(160, 120)
+        second = widget.render_to_array(160, 120)
+        assert np.count_nonzero(first[:, :, :3]) > 100
+        np.testing.assert_array_equal(first, second)
+        assert item.interactive_preview
+        assert item.interactive_max_gaussians == 2
+        assert widget.get_camera_state() == before
+        item.set_interactive_preview(False)
+        full = widget.render_to_array(160, 120)
+        np.testing.assert_array_equal(first, full)
+    finally:
+        widget.close()
+
+
+@pytest.mark.skipif(not HARDWARE_GL, reason='requires desktop OpenGL')
+def test_reduced_preview_uploads_sorted_sample_to_gpu(qapp):
+    from q3dviewer.base_glwidget import BaseGLWidget
+    from q3dviewer.custom_items.gaussian_item import GaussianItem
+    from q3dviewer.utils.cloud_io import get_example_gs
+    from OpenGL.GL import (
+        glBindBuffer, GL_SHADER_STORAGE_BUFFER, glGetIntegerv,
+        GL_SHADER_STORAGE_BUFFER_BINDING, glGetBufferParameteriv,
+        GL_BUFFER_SIZE, glFinish,
+    )
+    # The convenience wrapper does not populate its output with this EGL stack.
+    from OpenGL.raw.GL.VERSION.GL_1_5 import glGetBufferSubData
+    import ctypes
+    from PySide6.QtTest import QTest
+
+    widget = BaseGLWidget()
+    item = GaussianItem(sort_backend='opengl')
+    widget.add_item(item)
+    widget.resize(160, 120)
+    widget.show()
+    assert QTest.qWaitForWindowExposed(widget, 3000)
+    assert widget.isValid()
+    try:
+        data = np.tile(get_example_gs()[0:1].view(np.float32).reshape(1, -1), (5, 1))
+        data[:, 2] = [5, 4, 3, 2, 1]
+        item.set_data(gs_data=data)
+        item.set_interactive_preview(True, max_gaussians=3)
+        widget.makeCurrent()
+        item.initialize()
+        item.updateGS()
+        item.view_matrix = np.eye(4, dtype=np.float32)
+        item.sort_preview()
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, item.ssbo_preview_gi)
+        order = np.full(3, 99, dtype=np.uint32)
+        glFinish()
+        assert int(glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING)) == item.ssbo_preview_gi
+        assert glGetBufferParameteriv(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_SIZE) == 12
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, order.nbytes, ctypes.c_void_p(order.ctypes.data))
+        np.testing.assert_array_equal(order, [4, 2, 0])
+        assert item.preprocessGS() == 3
+        item.view_matrix[2, 2] = -1
+        item.sort_preview()
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, item.ssbo_preview_gi)
+        order = np.full(3, 99, dtype=np.uint32)
+        glFinish()
+        assert int(glGetIntegerv(GL_SHADER_STORAGE_BUFFER_BINDING)) == item.ssbo_preview_gi
+        assert glGetBufferParameteriv(GL_SHADER_STORAGE_BUFFER, GL_BUFFER_SIZE) == 12
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, order.nbytes, ctypes.c_void_p(order.ctypes.data))
+        np.testing.assert_array_equal(order, [0, 2, 4])
+        item.set_interactive_preview(False)
+        assert item.preprocessGS() == 5
+        assert not item.sort_suspended
+    finally:
+        widget.close()

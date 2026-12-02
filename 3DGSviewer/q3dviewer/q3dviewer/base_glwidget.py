@@ -4,10 +4,11 @@ Distributed under MIT license. See LICENSE for more information.
 """
 
 from OpenGL.GL import *
+from contextlib import ExitStack
 from math import isfinite, radians, tan
 import numpy as np
 from q3dviewer.Qt import QtCore, QtGui
-from q3dviewer.utils.maths import frustum, euler_to_matrix, makeT
+from q3dviewer.utils.maths import frustum, euler_to_matrix, matrix_to_euler, makeT
 from q3dviewer.Qt.QtWidgets import QApplication, QOpenGLWidget
 
 
@@ -35,6 +36,7 @@ class BaseGLWidget(QOpenGLWidget):
         self.enable_show_center = True
         self.need_recalc_view = True
         self._render_size_override = None
+        self._scene_target = None
         self.view_matrix = self.get_view_matrix()
         self.projection_matrix = self.get_projection_matrix()
         self._projection_dirty = True
@@ -307,7 +309,7 @@ class BaseGLWidget(QOpenGLWidget):
             if self.camera_mode == "fly" or ev.modifiers() & QtCore.Qt.ShiftModifier:
                 self.rotate_keep_cam_pos(droll, 0, dyaw)
             else:
-                self.rotate(droll, 0, dyaw)
+                self._rotate_about_view_axes(droll, dyaw)
         elif buttons == QtCore.Qt.MouseButton.LeftButton:
             Rwc = euler_to_matrix(self.euler)
             Kinv = np.linalg.inv(self.get_K())
@@ -409,7 +411,46 @@ class BaseGLWidget(QOpenGLWidget):
             self.show_center = False
 
     def paintGL(self):
-        self._render_scene(include_center=True)
+        if not self._requires_float_color():
+            self._scene_target = None
+            self._render_scene(include_center=True)
+            return
+
+        # Qt's discard-on-repaint path can lose blit-only presentation on
+        # Jetson. Retain the widget attachment when copying the float scene.
+        if self.updateBehavior() != QOpenGLWidget.PartialUpdate:
+            self.setUpdateBehavior(QOpenGLWidget.PartialUpdate)
+
+        from q3dviewer.render_target import RenderTarget
+
+        width, height = self.current_width(), self.current_height()
+        if (self._scene_target is None
+                or (self._scene_target.width, self._scene_target.height) != (width, height)):
+            self._scene_target = RenderTarget(width, height, floating_color=True)
+        destination = self.defaultFramebufferObject()
+        try:
+            self._scene_target.bind()
+            self._render_scene(include_center=True)
+            self._scene_target.blit_to(destination)
+        finally:
+            glBindFramebuffer(GL_FRAMEBUFFER, destination)
+
+    def _requires_float_color(self):
+        """Select scene precision from the visible render passes."""
+        return any(item.visible() and getattr(item, 'requires_float_color', False)
+                   for item in self.items)
+
+    def create_paint_device(self):
+        """Paint labels into the currently bound scene or export framebuffer."""
+        try:
+            from q3dviewer.Qt.QtGui import QOpenGLPaintDevice
+        except ImportError:
+            from PySide6.QtOpenGL import QOpenGLPaintDevice
+
+        device = QOpenGLPaintDevice(self.current_width(), self.current_height())
+        if self._render_size_override is None:
+            device.setDevicePixelRatio(self.devicePixelRatioF())
+        return device
 
     def update_movement(self):
         """
@@ -570,6 +611,14 @@ class BaseGLWidget(QOpenGLWidget):
         self.need_recalc_view = True
         self.update()
 
+    def _rotate_about_view_axes(self, pitch, yaw):
+        """Orbit on screen-right/up axes without locking at an Euler pole."""
+        orientation = euler_to_matrix(self.euler)
+        delta = euler_to_matrix([pitch, yaw, 0.0])
+        self.euler = matrix_to_euler(orientation @ delta)
+        self.need_recalc_view = True
+        self.update()
+
     def orbit(self, delta_yaw=0.0, delta_pitch=0.0):
         """Rotate around the scene center using stable yaw/pitch controls.
 
@@ -646,13 +695,20 @@ class BaseGLWidget(QOpenGLWidget):
         old_width = max(1, int(self.width() * self.devicePixelRatioF()))
         old_height = max(1, int(self.height() * self.devicePixelRatioF()))
         target = None
+        capture_states = ExitStack()
         self.makeCurrent()
         try:
             if camera_state is not None:
                 self.set_camera_state(camera_state)
             self._render_size_override = (width, height)
-            target = RenderTarget(width, height)
+            target = RenderTarget(width, height, floating_color=self._requires_float_color())
             target.bind()
+            for item in self.items:
+                if item.visible():
+                    item.initialize()
+                    capture_quality = getattr(item, 'capture_quality', None)
+                    if capture_quality is not None:
+                        capture_states.enter_context(capture_quality())
             frame = None
             self._render_scene(
                 width,
@@ -664,9 +720,11 @@ class BaseGLWidget(QOpenGLWidget):
             self.frame_rendered.emit(frame)
             return frame
         finally:
+            capture_states.close()
             if target is not None:
                 target.release()
-            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                target = None  # Destroy the FBO while its context is current.
+            glBindFramebuffer(GL_FRAMEBUFFER, self.defaultFramebufferObject())
             self._render_size_override = old_override
             self.center = np.asarray(old_state["center"], dtype=np.float64)
             self.euler = np.asarray(old_state["euler"], dtype=np.float64)
@@ -792,6 +850,7 @@ class BaseGLWidget(QOpenGLWidget):
             return
         self.makeCurrent()
         try:
+            self._scene_target = None
             for item in self.items:
                 try:
                     item.release_gl()

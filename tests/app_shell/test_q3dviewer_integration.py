@@ -342,11 +342,12 @@ def test_left_click_jitter_below_drag_threshold_changes_no_camera_state(qapp):
     widget.deleteLater()
 
 
-def test_gaussian_interaction_preview_suspends_sort_until_release():
+def test_large_gaussian_interaction_suspends_full_model_sort_until_release():
     prepare_q3dviewer(PROJECT_ROOT)
     from q3dviewer.custom_items.gaussian_item import GaussianItem
 
     item = GaussianItem(sort_enabled=True, sort_backend="opengl")
+    item.set_data(gs_data=np.zeros((1001, 14), dtype=np.float32), validated=True)
     item.set_interactive_preview(True, max_gaussians=1000)
     assert item.interactive_preview
     assert item.sort_suspended
@@ -357,7 +358,30 @@ def test_gaussian_interaction_preview_suspends_sort_until_release():
     item.set_interactive_preview(False)
     assert not item.interactive_preview
     assert not item.sort_suspended
-    assert np.array_equal(item.prev_Rz, previous_direction)
+    assert np.isinf(item.prev_Rz).all()
+
+
+def test_gaussian_interaction_release_requests_a_fresh_full_quality_sort(monkeypatch):
+    prepare_q3dviewer(PROJECT_ROOT)
+    from q3dviewer.custom_items.gaussian_item import GaussianItem
+
+    item = GaussianItem(sort_enabled=True, sort_backend="opengl")
+    requested = []
+    item.request_sort = lambda: requested.append(True)
+
+    item.set_interactive_preview(True, max_gaussians=1000)
+    item.set_interactive_preview(False)
+
+    assert requested == [True]
+
+
+def test_gaussian_render_controller_defaults_to_linear_output():
+    prepare_q3dviewer(PROJECT_ROOT)
+    from q3dviewer.custom_items.gaussian_item import GaussianItem
+
+    item = GaussianItem(sort_enabled=False, sort_backend="opengl")
+
+    assert item.render_controller.appearance_uniforms()["tone_mapping"] == 0
 
 
 def test_large_gaussian_models_use_cpu_depth_sort_fallback(monkeypatch):
@@ -417,7 +441,7 @@ def test_interaction_preview_keeps_full_sh_storage_stride(monkeypatch):
         sort_enabled=False,
         sort_backend="opengl",
     )
-    item.gs_data = np.zeros((2, 59), dtype=np.float32)
+    item.gs_data = np.zeros((3, 59), dtype=np.float32)
     item.sh_dim = 48
     item.view_matrix = np.eye(4, dtype=np.float32)
     item.interactive_preview = True

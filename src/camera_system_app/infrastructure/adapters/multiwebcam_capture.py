@@ -46,6 +46,7 @@ class MultiWebcamCaptureAdapter(QObject):
         self._coordinator_reported_stopped = False
         self._result_review_active = False
         self._gpu_resources_ready = False
+        self._last_state: Optional[CaptureRuntimeState] = None
 
         self._coordinator.runtime_state_changed.connect(self._on_runtime_state)
         self._coordinator.capture_progress_changed.connect(self._on_capture_progress)
@@ -74,7 +75,7 @@ class MultiWebcamCaptureAdapter(QObject):
         if self._started or self._stopped:
             return
         self._started = True
-        self.state_changed.emit(
+        self._emit_state(
             CaptureRuntimeState(
                 CaptureRuntimeStatus.DISCOVERING,
                 "正在后台发现摄像头…",
@@ -90,7 +91,7 @@ class MultiWebcamCaptureAdapter(QObject):
         if stopped is not False:
             self._release_current_view()
             if not self._coordinator_reported_stopped:
-                self.state_changed.emit(
+                self._emit_state(
                     CaptureRuntimeState(
                         CaptureRuntimeStatus.STOPPED,
                         "摄像头线程已停止并释放。",
@@ -139,7 +140,7 @@ class MultiWebcamCaptureAdapter(QObject):
             view = self._coordinator.create_focus_view(source_id)
         except (RuntimeError, ValueError) as exc:
             self._logger.warning("Cannot enter focus view for source %s: %s", source_id, exc)
-            self.state_changed.emit(
+            self._emit_state(
                 CaptureRuntimeState(
                     CaptureRuntimeStatus.ERROR,
                     "无法打开单路画面：{}".format(exc),
@@ -199,7 +200,7 @@ class MultiWebcamCaptureAdapter(QObject):
             runtime_status = CaptureRuntimeStatus.ERROR
         if runtime_status is CaptureRuntimeStatus.STOPPED:
             self._coordinator_reported_stopped = True
-        self.state_changed.emit(
+        self._emit_state(
             CaptureRuntimeState(
                 status=runtime_status,
                 message=str(data.pop("message", status)),
@@ -212,18 +213,33 @@ class MultiWebcamCaptureAdapter(QObject):
         )
 
     def _on_capture_progress(self, guidance: object) -> None:
+        if self._stopped:
+            return
         completed = tuple(getattr(guidance, "completed_angles", ()))
         current = getattr(guidance, "current_angle_deg", None)
-        self.state_changed.emit(
+        previous = self._last_state
+        status = previous.status if previous is not None else CaptureRuntimeStatus.READY
+        message = "八角度采集进度：{}/8".format(len(completed))
+        if previous is not None and status is not CaptureRuntimeStatus.READY:
+            message = previous.message
+        self._emit_state(
             CaptureRuntimeState(
-                status=CaptureRuntimeStatus.READY,
-                message="八角度采集进度：{}/8".format(len(completed)),
+                status=status,
+                message=message,
                 camera_count=len(self._coordinator.get_source_id_lookup()),
                 completed_angles=completed,
                 current_angle_deg=current,
                 progress_percent=float(getattr(guidance, "progress_percent", 0.0)),
+                details=previous.details if previous is not None else {},
             )
         )
+
+    def _emit_state(self, state: CaptureRuntimeState) -> None:
+        """Publish meaningful state changes once, before logging and UI work."""
+        if state == self._last_state:
+            return
+        self._last_state = state
+        self.state_changed.emit(state)
 
     def _on_capture_completed(self, payload: object) -> None:
         data = dict(payload) if isinstance(payload, dict) else {}

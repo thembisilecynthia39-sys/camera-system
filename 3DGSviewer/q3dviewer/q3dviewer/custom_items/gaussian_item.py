@@ -10,6 +10,7 @@ import numpy as np
 import os
 import ctypes
 import time
+from contextlib import contextmanager
 from q3dviewer.Qt.QtWidgets import QComboBox, QLabel
 from OpenGL.GL import shaders
 from OpenGL.raw.GL.VERSION.GL_2_0 import glVertexAttribPointer as raw_glVertexAttribPointer
@@ -26,6 +27,9 @@ def div_round_up(x, y):
 
 
 class GaussianItem(BaseItem):
+    # Sub-byte opacity contributions must accumulate before display conversion.
+    requires_float_color = True
+
     def __init__(self, sort_enabled=True, sort_backend='auto',
                  sort_min_interval=0.0, sort_direction_threshold=1e-6,
                  max_bitonic_gaussians=1048576,
@@ -40,6 +44,7 @@ class GaussianItem(BaseItem):
         self.sort_suspended = False
         self.interactive_preview = False
         self.interactive_max_gaussians = 120000
+        self._preview_sort_key = None
         self.sort_min_interval = max(float(sort_min_interval), 0.0)
         self.sort_direction_threshold = max(float(sort_direction_threshold), 0.0)
         self.max_bitonic_gaussians = max(0, int(max_bitonic_gaussians))
@@ -222,6 +227,11 @@ class GaussianItem(BaseItem):
         set_uniform(self.prep_program,
                     project_matrix, 'projection_matrix')
         set_uniform(self.prep_program, np.array([focal_x, focal_y]), 'focal')
+        set_uniform(
+            self.prep_program,
+            np.array([width, height], dtype=np.float32),
+            'win_size',
+        )
         glUseProgram(0)
 
         glUseProgram(self.program)
@@ -241,6 +251,7 @@ class GaussianItem(BaseItem):
 
             self.gpu_data.interactive_max_gaussians = self.interactive_max_gaussians
             self.gpu_data.upload_gl()
+            self._preview_sort_key = None
             self.num_sort = self.gpu_data.num_sort
             self._preview_count = self.gpu_data.preview_count
 
@@ -257,6 +268,19 @@ class GaussianItem(BaseItem):
 
     def paint(self):
         return self.render_controller.paint()
+
+    @contextmanager
+    def capture_quality(self):
+        """Finish uploads and sorting in the export frame, then restore preview."""
+        preview, budget = self.interactive_preview, self.interactive_max_gaussians
+        try:
+            self.set_interactive_preview(False, max_gaussians=budget)
+            self.updateGS()
+            self._defer_sort_once = False
+            self.request_sort()
+            yield
+        finally:
+            self.set_interactive_preview(preview, max_gaussians=budget)
 
     def paint_standard(self):
         # get current view matrix
@@ -279,8 +303,10 @@ class GaussianItem(BaseItem):
         glDisable(GL_DEPTH_TEST)
 
         # preprocess and sort gaussian by compute shader.
+        if self.reduced_preview:
+            self.sort_preview()
         draw_count = self.preprocessGS()
-        if self.interactive_preview:
+        if self.reduced_preview:
             glBindBufferBase(
                 GL_SHADER_STORAGE_BUFFER, 1, self.ssbo_preview_gi
             )
@@ -363,17 +389,40 @@ class GaussianItem(BaseItem):
         self.prev_Rz = np.array([np.inf, np.inf, np.inf], dtype=np.float32)
         self._last_sort_time = float('-inf')
 
+    @property
+    def reduced_preview(self):
+        return (self.interactive_preview
+                and 0 < self.interactive_max_gaussians < self.gpu_data.count)
+
+    def sort_preview(self):
+        """Upload a depth-sorted bounded sample, never sort the full model."""
+        direction = self.view_matrix[2, :3]
+        key = (self.gpu_data.count, self.interactive_max_gaussians,
+               self.sort_enabled, tuple(direction) if self.sort_enabled else ())
+        if key == self._preview_sort_key:
+            return
+        indices = self.gpu_data.build_preview_indices(self.interactive_max_gaussians)
+        if self.sort_enabled:
+            depth = self.gs_data[indices, :3] @ direction
+            indices = indices[np.argsort(depth, kind='stable')]
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, self.ssbo_preview_gi)
+        glBufferData(GL_SHADER_STORAGE_BUFFER, indices.nbytes, indices, GL_DYNAMIC_DRAW)
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0)
+        self._preview_count = len(indices)
+        self._preview_sort_key = key
+
     def set_interactive_preview(self, enabled, max_gaussians=120000):
         """Trade transient interaction quality for lower Jetson GPU load."""
         enabled = bool(enabled)
+        was_preview = self.interactive_preview
         self.interactive_preview = enabled
         self.interactive_max_gaussians = max(0, int(max_gaussians))
         self.gpu_data.interactive_max_gaussians = self.interactive_max_gaussians
-        self.sort_suspended = enabled
-        # Keep prev_Rz unchanged while sorting is suspended. On the next frame
-        # try_sort() then sorts only if orbiting changed the view direction.
-        # Panning and plain clicks do not alter depth order and must not launch
-        # the very expensive full-model bitonic sort.
+        self.sort_suspended = self.reduced_preview
+        if was_preview and not enabled:
+            self.request_sort()
+        # Reduced preview sorts only its sample. Small models keep full SH and
+        # full depth sorting while moving; release always refreshes full order.
 
     def cpu_sort(self):
         """Sort Gaussian indices on CPU when the GPU bitonic limit is exceeded."""
@@ -466,7 +515,7 @@ class GaussianItem(BaseItem):
 
     def preprocessGS(self):
         active_count = self.gs_data.shape[0]
-        if self.interactive_preview and self.interactive_max_gaussians > 0:
+        if self.reduced_preview:
             active_count = min(
                 getattr(self, '_preview_count', active_count),
                 self.interactive_max_gaussians,
@@ -474,7 +523,7 @@ class GaussianItem(BaseItem):
         glUseProgram(self.prep_program)
         requested_sh_dim = (self.sh_degree + 1) ** 2 * 3
         render_sh_dim = min(self.sh_dim, requested_sh_dim)
-        if self.interactive_preview:
+        if self.reduced_preview:
             render_sh_dim = min(render_sh_dim, 3)
         # The storage stride always uses the complete row width. Preview mode
         # may reduce SH evaluation work, but it must never reinterpret the
@@ -486,7 +535,7 @@ class GaussianItem(BaseItem):
         set_uniform(self.prep_program, active_count, 'dispatch_num')
         set_uniform(
             self.prep_program,
-            1 if self.interactive_preview else 0,
+            1 if self.reduced_preview else 0,
             'preview_mode',
         )
         glBindBufferBase(
@@ -502,6 +551,8 @@ class GaussianItem(BaseItem):
             gs_data = kwds.pop('gs_data')
             validated = bool(kwds.pop('validated', False))
             dropped = self.gpu_data.set_data(gs_data, validated=validated)
+            self._preview_sort_key = None
+            self.sort_suspended = self.reduced_preview
             if dropped:
                 print(f"[GaussianItem] Dropped {dropped} non-finite gaussians")
             self.request_sort()
@@ -540,10 +591,18 @@ class GaussianItem(BaseItem):
             'sort_gpu_ms': self.last_sort_gpu_ms,
             'sort_skipped_large_model': self.sort_skipped_large_model,
             'sort_fallback_used': self.sort_fallback_used,
+            'interactive_preview': self.interactive_preview,
+            'reduced_preview': self.reduced_preview,
+            'draw_gaussians': min(self.gpu_data.count, self.interactive_max_gaussians)
+                if self.reduced_preview else self.gpu_data.count,
+            'render_sh_degree': 0 if self.reduced_preview else max(0, min(
+                self.sh_degree, int(np.sqrt(self.sh_dim / 3)) - 1)),
+            'sort_enabled': self.sort_enabled,
+            'sort_suspended': self.sort_suspended,
             'estimated_gpu_bytes': int(
                 self.gs_data.nbytes
                 + self.gpu_data.num_sort * 8
-                + self.gpu_data.count * 4 * 12
+                + self.gpu_data.count * 4 * self.gpu_data.PREP_FLOATS
             ),
         }
 

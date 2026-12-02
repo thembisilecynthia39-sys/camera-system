@@ -13,6 +13,7 @@ class _FakeSource:
     def __init__(self, device_path: str, error: Exception | None = None) -> None:
         self.device_path = device_path
         self._error = error
+        self._config = FrameSourceConfig()
         self._running = False
 
     @property
@@ -53,6 +54,15 @@ def test_capture_session_can_start_without_any_camera_for_ui_retry():
         assert not session.producers_healthy
     finally:
         session.stop()
+
+
+def test_capture_session_clears_startup_error_after_source_is_added():
+    session = CaptureSession([_FakeSource("/dev/video0")], enable_monitoring=False)
+    session._startup_errors = {"/dev/video4": "device busy"}
+
+    session.add_source(_FakeSource("/dev/video4"))
+
+    assert session.startup_errors == {}
 
 
 def test_capture_session_signals_all_producers_before_waiting():

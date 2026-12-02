@@ -30,7 +30,12 @@ class AppSettings:
     reconstruction_timeout_seconds: int
     download_timeout_seconds: int
     max_ply_size_bytes: int
+    max_evaluation_size_bytes: int
     start_maximized: bool
+    wired_service_url: str = ""
+    health_path: str = "/health"
+    upload_path: str = "/upload"
+    upload_deduplication_confirmed: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -60,6 +65,7 @@ class SettingsManager:
             reconstruction_timeout_seconds=21600,
             download_timeout_seconds=600,
             max_ply_size_bytes=2147483648,
+            max_evaluation_size_bytes=2147483648,
             start_maximized=True,
         )
 
@@ -164,6 +170,10 @@ class SettingsManager:
             language=str(base["language"]) or defaults.language,
             log_level=level,
             wsl_service_url=str(base["wsl_service_url"]).strip(),
+            wired_service_url=str(base["wired_service_url"] or "").strip(),
+            health_path=str(base["health_path"] or "").strip(),
+            upload_path=str(base["upload_path"]).strip(),
+            upload_deduplication_confirmed=base["upload_deduplication_confirmed"] is True,
             capture_root=absolute_path("capture_root"),
             transfer_staging_root=absolute_path("transfer_staging_root"),
             result_root=absolute_path("result_root"),
@@ -178,5 +188,8 @@ class SettingsManager:
             ),
             download_timeout_seconds=integer("download_timeout_seconds", 1, 86400),
             max_ply_size_bytes=integer("max_ply_size_bytes", 1, 1099511627776),
+            max_evaluation_size_bytes=integer(
+                "max_evaluation_size_bytes", 1, 1099511627776
+            ),
             start_maximized=bool(base["start_maximized"]),
         )

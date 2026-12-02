@@ -177,6 +177,8 @@ def test_capture_workspace_uses_connected_dark_surface(tmp_path, monkeypatch, qa
     assert window.result_page.testAttribute(Qt.WA_StyledBackground)
     assert window.statusBar().property("mode") == "operational"
     window.navigation.setCurrentRow(3)
+    assert window.stack.currentWidget() is window.evaluation_page
+    window.navigation.setCurrentRow(4)
     assert window.statusBar().property("mode") == "standard"
 
 

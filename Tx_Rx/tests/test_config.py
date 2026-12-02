@@ -27,3 +27,20 @@ def test_relative_staging_root_is_rejected(tmp_path):
 
     with pytest.raises(TxRxConfigError, match="staging_root must be an absolute path"):
         load_config(config_path)
+
+
+def test_evaluation_size_limit_defaults_and_loads(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        f'schema_version: "1.0"\nstaging_root: {tmp_path / "staging"}\n',
+        encoding="utf-8",
+    )
+
+    assert load_config(config_path).max_evaluation_size_bytes == 2147483648
+
+    config_path.write_text(
+        f'schema_version: "1.0"\nstaging_root: {tmp_path / "staging"}\n'
+        "max_evaluation_size_bytes: 4096\n",
+        encoding="utf-8",
+    )
+    assert load_config(config_path).max_evaluation_size_bytes == 4096

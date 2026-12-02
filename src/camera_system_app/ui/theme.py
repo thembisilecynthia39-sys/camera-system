@@ -198,6 +198,83 @@ _QSS = Template(
         color: $light_text_muted;
         font-size: $font_caption;
     }
+    QWidget#evaluationPageSurface,
+    QDialog#evaluationDialog {
+        background: $light_background;
+    }
+    QWidget#evaluationPageSurface QWidget#evaluationView,
+    QDialog#evaluationDialog QWidget#evaluationView {
+        background: $light_background;
+    }
+    QWidget#evaluationPageSurface QWidget#evaluationMetrics,
+    QDialog#evaluationDialog QWidget#evaluationMetrics {
+        background: $light_surface;
+        border: 1px solid $light_border;
+        border-radius: $radius_md;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationImagePanel,
+    QDialog#evaluationDialog QFrame#evaluationImagePanel {
+        background: $light_surface;
+        border: 1px solid $light_border_strong;
+        border-radius: $radius_md;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationImagePanel[role="gt"],
+    QDialog#evaluationDialog QFrame#evaluationImagePanel[role="gt"] {
+        background: $light_interactive_subtle;
+        border: 2px solid $light_interactive_border;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationImagePanel[role="render"],
+    QDialog#evaluationDialog QFrame#evaluationImagePanel[role="render"] {
+        background: $light_success_background;
+        border: 2px solid $light_operational;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationSelectorBar,
+    QDialog#evaluationDialog QFrame#evaluationSelectorBar {
+        background: $light_surface;
+        border: 1px solid $light_border;
+        border-radius: $radius_md;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationComparison,
+    QDialog#evaluationDialog QFrame#evaluationComparison {
+        background: $light_surface;
+        border: 1px solid $light_border;
+        border-radius: $radius_md;
+    }
+    QWidget#evaluationPageSurface QScrollArea#evaluationChartScroll,
+    QDialog#evaluationDialog QScrollArea#evaluationChartScroll {
+        background: $light_surface;
+        border: 1px solid $light_border;
+        border-radius: $radius_md;
+    }
+    QWidget#evaluationPageSurface QLabel#evaluationChart,
+    QDialog#evaluationDialog QLabel#evaluationChart,
+    QWidget#evaluationPageSurface QLabel#evaluationGtImage,
+    QWidget#evaluationPageSurface QLabel#evaluationRenderImage,
+    QDialog#evaluationDialog QLabel#evaluationGtImage,
+    QDialog#evaluationDialog QLabel#evaluationRenderImage {
+        background: $light_surface_subtle;
+        color: $light_text_muted;
+        border: 1px solid $light_border_strong;
+        border-radius: $radius_sm;
+    }
+    QWidget#evaluationPageSurface QLabel#evaluationGtImage,
+    QDialog#evaluationDialog QLabel#evaluationGtImage {
+        background: $light_interactive_subtle;
+        border-color: $light_interactive_border;
+    }
+    QWidget#evaluationPageSurface QLabel#evaluationRenderImage,
+    QDialog#evaluationDialog QLabel#evaluationRenderImage {
+        background: $light_success_background;
+        border-color: $light_operational;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationImagePanel[role="gt"] QLabel#sectionTitle,
+    QDialog#evaluationDialog QFrame#evaluationImagePanel[role="gt"] QLabel#sectionTitle {
+        color: $light_interactive;
+    }
+    QWidget#evaluationPageSurface QFrame#evaluationImagePanel[role="render"] QLabel#sectionTitle,
+    QDialog#evaluationDialog QFrame#evaluationImagePanel[role="render"] QLabel#sectionTitle {
+        color: $light_success;
+    }
 
     QFrame#workflowStage {
         background: $light_surface;

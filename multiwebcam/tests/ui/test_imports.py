@@ -9,7 +9,6 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 
 from multiwebcam.profiles import SourceProfile
 from multiwebcam.profiles.repository import ProfileRepository
-from multiwebcam.quality.guidance import CaptureGuidance
 from multiwebcam.quality.metrics import ObjectRegion
 from multiwebcam.recognition import InferenceStatus
 from multiwebcam.sources.config import FrameSourceConfig
@@ -102,7 +101,7 @@ def test_grid_view_shows_inference_inactive(qapp):
     )
 
     labels = view.findChildren(QLabel)
-    assert any("AI: 启发式 | 未启用" in label.text() for label in labels)
+    assert any("AI: 内置主体检测 | 未启用" in label.text() for label in labels)
 
 
 def test_grid_view_escape_exits_fullscreen_and_syncs_button(qapp):
@@ -149,29 +148,19 @@ def test_grid_view_exposes_keyboard_accessible_staging_upload_action(qapp):
     assert button.isEnabled()
 
 
-def test_grid_view_presents_eight_angle_progress_as_distinct_steps(qapp):
-    view = GridView(capture_only=True)
-    guidance = CaptureGuidance(
-        current_angle_deg=90,
-        readiness_percent=78.0,
-        readiness_label="acceptable",
-        progress_percent=25.0,
-        next_angle_deg=90,
-        completed_angles=(0, 45),
-        suggested_retake_angle=None,
-        warning=None,
-        ready_to_capture=True,
-        loop_complete=False,
-    )
+def test_grid_view_navigation_keeps_recording_settings_and_model_accessible(qapp):
+    view = GridView()
+    buttons = {button.text(): button for button in view._nav_buttons}
+    assert "角度引导" not in buttons
 
-    view.update_guidance(guidance)
+    buttons["录制采集"].click()
+    assert view._panel_stack.currentWidget().isAncestorOf(view._name_input)
 
-    assert view._guide_progress.value() == 25
-    assert view._guide_progress.format() == "2 / 8"
-    assert len(view._guide_angle_steps) == 8
-    assert view._guide_angle_steps[0].property("state") == "done"
-    assert view._guide_angle_steps[90].property("state") == "current"
-    assert view._guide_angle_steps[135].property("state") == "pending"
+    buttons["系统设置"].click()
+    assert view._panel_stack.currentWidget().isAncestorOf(view._fps_combo)
+
+    buttons["3DGS 模型"].click()
+    assert view._content_stack.currentWidget() is view._model_view
 
 
 def test_source_info_dataclass():
@@ -1075,7 +1064,6 @@ def test_grid_view_action_buttons_emit_expected_signals(qapp):
     view.open_folder_requested.connect(lambda: events.append(("open",)))
     view.mirror_toggled.connect(lambda checked: events.append(("mirror", checked)))
     view.poll_interval_changed.connect(lambda ms: events.append(("poll", ms)))
-    view.angle_changed.connect(lambda angle: events.append(("angle", angle)))
 
     view.set_default_recording_name("trial_001")
     view._record_btn.click()
@@ -1083,7 +1071,6 @@ def test_grid_view_action_buttons_emit_expected_signals(qapp):
     view._open_folder_btn.click()
     view._mirror_cb.setChecked(True)
     view._fps_combo.setCurrentText("30 fps")
-    view._angle_combo.setCurrentText("90°")
     view.set_recording(True)
     view._stop_btn.click()
 
@@ -1093,7 +1080,6 @@ def test_grid_view_action_buttons_emit_expected_signals(qapp):
     assert ("open",) in events
     assert ("mirror", True) in events
     assert ("poll", 33) in events
-    assert ("angle", 90) in events
 
 
 def test_grid_view_extrinsic_record_button_emits_extrinsic_intent(qapp):

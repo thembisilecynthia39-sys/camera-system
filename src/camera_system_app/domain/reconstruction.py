@@ -63,11 +63,26 @@ class ReconstructionJob:
     error_code: Optional[str] = None
     created_at: str = ""
     updated_at: str = ""
+    evaluation_archive_path: Optional[Path] = None
+    evaluation_path: Optional[Path] = None
+    evaluation_size: int = 0
+    evaluation_sha256: Optional[str] = None
+    evaluation_metrics: Optional[Dict[str, float]] = None
+    evaluation_error: Optional[str] = None
+    evaluation_acknowledged_at: Optional[str] = None
+    transport: str = "wifi"
 
     def __post_init__(self) -> None:
+        if self.transport not in {"wifi", "wired"}:
+            raise ValueError("unsupported task transport")
         now = datetime.now(timezone.utc).isoformat()
         object.__setattr__(self, "capture_dir", Path(self.capture_dir).resolve())
-        for field_name in ("staging_dir", "result_path"):
+        for field_name in (
+            "staging_dir",
+            "result_path",
+            "evaluation_archive_path",
+            "evaluation_path",
+        ):
             value = getattr(self, field_name)
             if value is not None:
                 object.__setattr__(self, field_name, Path(value).resolve())
@@ -83,7 +98,13 @@ class ReconstructionJob:
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
         payload["state"] = self.state.value
-        for key in ("capture_dir", "staging_dir", "result_path"):
+        for key in (
+            "capture_dir",
+            "staging_dir",
+            "result_path",
+            "evaluation_archive_path",
+            "evaluation_path",
+        ):
             value = payload[key]
             payload[key] = str(value) if value is not None else None
         return payload
@@ -102,6 +123,14 @@ class ResultAvailableEvent:
     capture_id: str
     local_path: Path
     sha256: str
+    evaluation_path: Optional[Path] = None
+    evaluation_metrics: Optional[Dict[str, float]] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "local_path", Path(self.local_path).resolve())
+        if self.evaluation_path is not None:
+            object.__setattr__(
+                self,
+                "evaluation_path",
+                Path(self.evaluation_path).resolve(),
+            )

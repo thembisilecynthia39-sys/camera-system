@@ -10,9 +10,10 @@ Distributed under MIT license. See LICENSE for more information.
 #define OFFSET_PREP_U 0
 #define OFFSET_PREP_COVINV 3
 #define OFFSET_PREP_COLOR 6
-#define OFFSET_PREP_AREA 9
-#define OFFSET_PREP_ALPHA 11
-#define DIM_PREP 12
+#define OFFSET_PREP_AXIS1 9
+#define OFFSET_PREP_AXIS2 11
+#define OFFSET_PREP_ALPHA 13
+#define DIM_PREP 14
 
 layout(location = 0) in vec2 vert;
 
@@ -62,16 +63,16 @@ void main()
 		return;
 	}
 
-	vec2 area = get_prep_vec2(base_prep + OFFSET_PREP_AREA);
-
-    vec2 area_ndc = area / win_size * 2;  // in ndc space
-    vec2 pix = u.xy + vert * area_ndc;
-    gl_Position = vec4(pix, u.z , 1.0f);
+	vec2 axis1 = get_prep_vec2(base_prep + OFFSET_PREP_AXIS1);
+	vec2 axis2 = get_prep_vec2(base_prep + OFFSET_PREP_AXIS2);
+	vec2 d_pixel = axis1 * vert.x + axis2 * vert.y;
+	vec2 pix = u.xy + d_pixel / win_size * 2.0;  // pixel offset to NDC
+	gl_Position = vec4(pix, u.z , 1.0f);
     
 	//color = computeColor(sh_offset, ray_dir);
 	color = get_prep_vec3(base_prep + OFFSET_PREP_COLOR);
 	alpha = get_prep_vec1(base_prep + OFFSET_PREP_ALPHA);
 	cinv2d = get_prep_vec3(base_prep + OFFSET_PREP_COVINV);
-    d_pix = vert * area;
+	d_pix = d_pixel;
 
 }

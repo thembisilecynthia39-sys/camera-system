@@ -18,6 +18,11 @@ from camera_system_app.ui.widgets.viewer_toolbar import ViewerToolbar
 from camera_system_app.ui.widgets.viewer_timeline import ViewerTimelineWidget
 from camera_system_app.ui.widgets.viewer_render_dialog import ViewerRenderDialog
 from camera_system_app.ui.widgets.viewer_stage import ViewerStage
+from camera_system_app.ui.widgets.evaluation_dialog import (
+    EvaluationDialog,
+    EvaluationView,
+    evaluation_validation_error,
+)
 
 __all__ = [
     "EmptyState",
@@ -34,4 +39,7 @@ __all__ = [
     "ViewerTimelineWidget",
     "ViewerRenderDialog",
     "ViewerStage",
+    "EvaluationDialog",
+    "EvaluationView",
+    "evaluation_validation_error",
 ]

@@ -72,6 +72,14 @@ def test_gaussian_gpu_data_keeps_one_contiguous_source_buffer_and_preview_view()
     assert np.array_equal(preview, np.array([0, 2, 4], dtype=np.uint32))
 
 
+def test_preprocess_stride_matches_oriented_screen_space_axes():
+    prepare_q3dviewer(PROJECT_ROOT)
+    from q3dviewer.custom_items.gaussian_gpu_data import GaussianGpuData
+
+    assert GaussianGpuData.PREP_FLOATS == 14
+    assert GaussianGpuData.PREP_FLOATS * 4 == 56
+
+
 def test_gaussian_item_uses_the_shared_gpu_data_owner_for_existing_set_data_api():
     prepare_q3dviewer(PROJECT_ROOT)
     from q3dviewer.custom_items.gaussian_item import GaussianItem
@@ -240,3 +248,19 @@ def test_sphere_pass_matches_premultiplied_alpha_shader_output():
     ).read_text(encoding="utf-8")
 
     assert "glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)" in source
+
+
+def test_standard_shaders_use_supersplat_footprint_contract():
+    shader_dir = PROJECT_ROOT / "3DGSviewer" / "q3dviewer" / "q3dviewer" / "shaders"
+    prep = (shader_dir / "gau_prep.glsl").read_text(encoding="utf-8")
+    vert = (shader_dir / "gau_vert.glsl").read_text(encoding="utf-8")
+    frag = (shader_dir / "gau_frag.glsl").read_text(encoding="utf-8")
+
+    assert "uniform vec2 win_size" in prep
+    assert "lambda1" in prep and "lambda2" in prep
+    assert "diagonal_vector" in prep
+    assert "abs(u.xy) -" in prep
+    assert "pc.z >= 0.0" in prep
+    assert "axis1" in vert and "axis2" in vert
+    assert "cutoff_dist = 8.0" in frag
+    assert "exp(-0.5f * cutoff_dist)" in frag

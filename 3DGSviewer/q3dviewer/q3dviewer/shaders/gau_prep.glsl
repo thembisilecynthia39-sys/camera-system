@@ -37,11 +37,12 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 #define OFFSET_PREP_U 0
 #define OFFSET_PREP_COVINV 3
 #define OFFSET_PREP_COLOR 6
-#define OFFSET_PREP_AREA 9
-#define OFFSET_PREP_ALPHA 11
-#define DIM_PREP 12
+#define OFFSET_PREP_AXIS1 9
+#define OFFSET_PREP_AXIS2 11
+#define OFFSET_PREP_ALPHA 13
+#define DIM_PREP 14
 
-// 12 float
+// 14 floats: center, inverse covariance, color, two screen-space axes, alpha
 
 layout (std430, binding=0) buffer GaussianData {
 	float gs_data[];
@@ -67,6 +68,7 @@ uniform int  render_sh_dim;
 uniform int  gs_num;
 uniform int  dispatch_num;
 uniform int  preview_mode;
+uniform vec2 win_size;
 
 mat3 computeCov3D(vec3 scale, vec4 q)
 {
@@ -92,7 +94,7 @@ mat3 computeCov3D(vec3 scale, vec4 q)
 }
 
 vec3 computeCov2D(vec4 pc, float focal_x, float focal_y, mat3 cov3D,
-                  mat4 viewmatrix, out float aa_factor)
+	                  mat4 viewmatrix)
 {
 	float z2 = pc.z * pc.z;
     mat3 J = mat3(
@@ -103,14 +105,10 @@ vec3 computeCov2D(vec4 pc, float focal_x, float focal_y, mat3 cov3D,
     mat3 T = J * W;
 
     mat3 cov = T * cov3D * transpose(T);
-	float original_det = max(
-		cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1], 0.0f);
-
-	cov[0][0] += 0.3f;
-	cov[1][1] += 0.3f;
-	float filtered_det = max(
-		cov[0][0] * cov[1][1] - cov[0][1] * cov[0][1], 1e-12f);
-	aa_factor = sqrt(clamp(original_det / filtered_det, 0.0f, 1.0f));
+    // Covariance is in actual pixel units. SuperSplat's +0.3 uses twice
+    // the focal length and half the vertex offset: equivalent variance .075.
+	cov[0][0] += 0.075f;
+	cov[1][1] += 0.075f;
     return vec3(cov[0][0], cov[0][1], cov[1][1]);
 }
 
@@ -145,7 +143,7 @@ void set_prep_vec1(int offset, float d)
 vec3 computeColor(int sh_offset, vec3 ray_dir)
 {
 	vec3 c = SH_C0_0 * get_vec3(sh_offset);
-	
+
 	if (render_sh_dim > 3)  // 1 * 3
 	{
 		float x = ray_dir.x;
@@ -203,15 +201,17 @@ void main()
     vec4 u = projection_matrix * pc;
 
 	// set depth for sorter.
-	depth[gs_id] = pc.z;
+    depth[gs_id] = pc.z;
 
-	u = u / u.w;
-
-	if (any(greaterThan(abs(u.xy), vec2(1.3))))
+	// OpenGL's perspective camera looks down the negative Z axis. A center
+	// behind the camera cannot produce a valid projected Gaussian footprint.
+	if (pc.z >= 0.0f)
 	{
 		set_prep_vec3(base_prep + OFFSET_PREP_U, vec3(-100));
 		return;
 	}
+
+	u = u / u.w;
 
 	// check the depth
 	if (abs(u.z) > 1.f)
@@ -225,13 +225,11 @@ void main()
 	vec3 scale = get_vec3(base_gs + OFFSET_DATA_SCALE);
 
     mat3 cov3d = computeCov3D(scale, rot);
-    float aa_factor = 1.0f;
     vec3 cov2d = computeCov2D(pc,
                               focal.x, 
                               focal.y, 
                               cov3d, 
-                              view_matrix,
-                              aa_factor);
+                              view_matrix);
 
     // Invert covariance (EWA algorithm)
 	float det = (cov2d.x * cov2d.z - cov2d.y * cov2d.y);
@@ -244,9 +242,39 @@ void main()
 
     float det_inv = 1.f / det;
 	vec3 cinv2d = vec3(cov2d.z * det_inv, -cov2d.y * det_inv, cov2d.x * det_inv);
-    
-	vec2 area = 3.f * sqrt(vec2(cov2d.x, cov2d.z));  // drawing area, 3 sigma of x and y
-    
+
+	// Build the tight, oriented screen-space footprint from the covariance
+	// eigenvectors. The 2*sqrt(2*lambda) extent matches SuperSplat's
+	// exp(-4) Gaussian kernel cutoff.
+	float diagonal1 = cov2d.x;
+	float off_diagonal = cov2d.y;
+	float diagonal2 = cov2d.z;
+	float mid = 0.5f * (diagonal1 + diagonal2);
+	float eigen_radius = length(vec2(
+		(diagonal1 - diagonal2) * 0.5f,
+		off_diagonal));
+	float lambda1 = mid + eigen_radius;
+	float lambda2 = max(mid - eigen_radius, 0.025f);
+	vec2 diagonal_vector = vec2(off_diagonal, lambda1 - diagonal1);
+	if (dot(diagonal_vector, diagonal_vector) < 1e-12f)
+		diagonal_vector = vec2(1.0f, 0.0f);
+	else
+		diagonal_vector = normalize(diagonal_vector);
+	vec2 axis1 = 2.0f * sqrt(2.0f * lambda1) * diagonal_vector;
+	vec2 axis2 = 2.0f * sqrt(2.0f * lambda2) *
+		vec2(diagonal_vector.y, -diagonal_vector.x);
+
+	// Cull only when the complete oriented footprint misses the viewport.
+	// This preserves large splats whose centers are just outside the screen.
+	vec2 footprint = abs(axis1) + abs(axis2);
+	if (any(greaterThan(
+		abs(u.xy) - 2.0f * footprint / win_size,
+		vec2(1.0f))))
+	{
+		set_prep_vec3(base_prep + OFFSET_PREP_U, vec3(-100));
+		return;
+	}
+
 	// Covert SH to color
 	vec3 cam_pos = inverse(view_matrix)[3].xyz;
 	int sh_offset = base_gs + OFFSET_DATA_SH;
@@ -254,14 +282,15 @@ void main()
 
     ray_dir = normalize(ray_dir);
 	vec3 color = computeColor(sh_offset, ray_dir);
-	float alpha = gs_data[base_gs + OFFSET_DATA_ALPHA] * aa_factor;
+	float alpha = gs_data[base_gs + OFFSET_DATA_ALPHA];
 
 	vec3 covinv = vec3(cov2d.z * det_inv, -cov2d.y * det_inv, cov2d.x * det_inv);
 
 	set_prep_vec3(base_prep + OFFSET_PREP_U, u.xyz);  //set u
 	set_prep_vec3(base_prep + OFFSET_PREP_COVINV, covinv);  //set cov_int
 	set_prep_vec3(base_prep + OFFSET_PREP_COLOR, color);  //set color
-	set_prep_vec2(base_prep + OFFSET_PREP_AREA, area);  //set area
+	set_prep_vec2(base_prep + OFFSET_PREP_AXIS1, axis1);  //screen-space axis 1
+	set_prep_vec2(base_prep + OFFSET_PREP_AXIS2, axis2);  //screen-space axis 2
 	set_prep_vec1(base_prep + OFFSET_PREP_ALPHA, alpha);  //set area
 
 }

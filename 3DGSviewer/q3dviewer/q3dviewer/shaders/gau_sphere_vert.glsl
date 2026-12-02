@@ -14,7 +14,9 @@ layout(std430, binding = 4) buffer PreviewOrder {
 
 uniform mat4 view_matrix;
 uniform mat4 projection_matrix;
+uniform vec3 camera_position;
 uniform int data_sh_dim;
+uniform int render_sh_dim;
 uniform int gs_num;
 uniform int preview_mode;
 uniform float sphere_sigma_multiplier;
@@ -34,6 +36,40 @@ const float SH_C0_0 = 0.28209479177387814;
 vec3 get_vec3(int offset)
 {
     return vec3(gs_data[offset], gs_data[offset + 1], gs_data[offset + 2]);
+}
+
+// Match the real SH basis and RGB coefficient order of gau_prep.glsl.
+vec3 compute_color(int offset, vec3 direction)
+{
+    vec3 color = SH_C0_0 * get_vec3(offset);
+    if (render_sh_dim > 3)
+    {
+        float x = direction.x, y = direction.y, z = direction.z;
+        color += -0.4886025119029199 * y * get_vec3(offset + 3)
+                 + 0.4886025119029199 * z * get_vec3(offset + 6)
+                 - 0.4886025119029199 * x * get_vec3(offset + 9);
+        if (render_sh_dim > 12)
+        {
+            float xx = x * x, yy = y * y, zz = z * z;
+            float xy = x * y, yz = y * z, xz = x * z;
+            color += 1.0925484305920792 * xy * get_vec3(offset + 12)
+                     - 1.0925484305920792 * yz * get_vec3(offset + 15)
+                     + 0.31539156525252005 * (2.0 * zz - xx - yy) * get_vec3(offset + 18)
+                     - 1.0925484305920792 * xz * get_vec3(offset + 21)
+                     + 0.5462742152960396 * (xx - yy) * get_vec3(offset + 24);
+            if (render_sh_dim > 27)
+            {
+                color += -0.5900435899266435 * y * (3.0 * xx - yy) * get_vec3(offset + 27)
+                         + 2.890611442640554 * xy * z * get_vec3(offset + 30)
+                         - 0.4570457994644658 * y * (4.0 * zz - xx - yy) * get_vec3(offset + 33)
+                         + 0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy) * get_vec3(offset + 36)
+                         - 0.4570457994644658 * x * (4.0 * zz - xx - yy) * get_vec3(offset + 39)
+                         + 1.445305721320277 * z * (xx - yy) * get_vec3(offset + 42)
+                         - 0.5900435899266435 * x * (xx - 3.0 * yy) * get_vec3(offset + 45);
+            }
+        }
+    }
+    return max(vec3(0.0), vec3(0.5) + color);
 }
 
 void main()
@@ -61,6 +97,8 @@ void main()
     local_quad = vert;
     sphere_center = view_position.xyz;
     sphere_radius = max(radius, 0.000001);
-    gaussian_color = max(vec3(0.0), vec3(0.5) + SH_C0_0 * get_vec3(base_gs + OFFSET_DATA_SH));
+    gaussian_color = compute_color(
+        base_gs + OFFSET_DATA_SH, normalize(world_center - camera_position)
+    );
     gaussian_alpha = clamp(gs_data[base_gs + OFFSET_DATA_ALPHA], 0.0, 1.0);
 }

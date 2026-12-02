@@ -38,6 +38,18 @@ def usb_root_bus(bus_info: str) -> str:
     return match.group(1) if match else bus_info
 
 
+def usb_shared_hub_bus(bus_info: str) -> str:
+    """Return the USB path through the parent Hub of a device.
+
+    A V4L2 ``bus_info`` such as ``usb-...xhci-2.2.1`` identifies the final
+    camera port after the parent Hub path. Removing only that final segment
+    groups sibling devices such as ``...-2.2.1``, ``...-2.2.2`` and
+    ``...-2.2.3`` without collapsing them into the whole root controller.
+    """
+    match = re.match(r"^(.*-\d+(?:\.\d+)*)(?:\.\d+)$", bus_info)
+    return match.group(1) if match else bus_info
+
+
 def _normalize_format(fmt: str) -> str:
     """Normalize pixel format to lowercase FFmpeg name."""
     upper = fmt.upper()
@@ -74,6 +86,7 @@ class FrameSourceOptions:
     driver: str  # e.g., "uvcvideo"
     bus_info: str  # e.g., "usb-0000:00:14.0-2"
     modes: tuple[VideoMode, ...]
+    link_speed_mbps: int | None = None
 
     def supports(self, config: FrameSourceConfig) -> bool:
         """Check if this device supports the given configuration."""
@@ -231,7 +244,35 @@ def get_frame_source_options(
         driver=driver,
         bus_info=bus_info,
         modes=tuple(modes),
+        link_speed_mbps=usb_link_speed_mbps(device_path),
     )
+
+
+def usb_link_speed_mbps(
+    device_path: str,
+    *,
+    sysfs_root: Path = Path("/sys/class/video4linux"),
+) -> int | None:
+    """Read the negotiated USB link speed for a V4L2 node from sysfs."""
+    video_name = Path(device_path).name
+    device_link = sysfs_root / video_name / "device"
+    try:
+        device_realpath = device_link.resolve(strict=True)
+    except OSError:
+        return None
+
+    for ancestor in (device_realpath, *device_realpath.parents):
+        try:
+            raw_speed = (ancestor / "speed").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        try:
+            speed = int(raw_speed)
+        except ValueError:
+            continue
+        if speed > 0:
+            return speed
+    return None
 
 
 def _query_device_info(

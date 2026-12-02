@@ -108,8 +108,12 @@ class GaussianSpherePass:
         if draw_count <= 0:
             return False
         view = np.asarray(widget.view_matrix, dtype=np.float32)
+        camera_position = np.ascontiguousarray(np.linalg.inv(view)[:3, 3])
         projection = np.asarray(widget.get_projection_matrix(), dtype=np.float32)
         inverse_projection = np.linalg.inv(projection).astype(np.float32)
+        render_sh_dim = min(self.gpu_data.sh_dim, (item.sh_degree + 1) ** 2 * 3)
+        if use_preview and draw_count < self.gpu_data.count:
+            render_sh_dim = min(render_sh_dim, 3)
         width = max(1, int(widget.current_width()))
         height = max(1, int(widget.current_height()))
         style_id = self.STYLES.get(style, self.STYLES["wireframe"])
@@ -125,10 +129,12 @@ class GaussianSpherePass:
         glDepthMask(GL_TRUE if style_id == self.STYLES["solid"] else GL_FALSE)
         glUseProgram(self.program)
         set_uniform(self.program, view, "view_matrix")
+        set_uniform(self.program, camera_position, "camera_position")
         set_uniform(self.program, projection, "projection_matrix")
         set_uniform(self.program, inverse_projection, "inverse_projection_matrix")
         set_uniform(self.program, np.array([width, height], dtype=np.float32), "win_size")
         set_uniform(self.program, int(self.gpu_data.sh_dim), "data_sh_dim")
+        set_uniform(self.program, int(render_sh_dim), "render_sh_dim")
         set_uniform(self.program, int(self.gpu_data.count), "gs_num")
         set_uniform(self.program, int(use_preview), "preview_mode")
         set_uniform(self.program, float(values["sigma_multiplier"]), "sphere_sigma_multiplier")

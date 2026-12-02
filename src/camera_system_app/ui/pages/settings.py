@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from camera_system_app.config.settings import AppSettings
+from camera_system_app.infrastructure.network import ConnectionProbe, local_ipv4_addresses
 from camera_system_app.ui.pages.base import BasePage
 from camera_system_app.ui.widgets import (
     SafeDoubleSpinBox,
@@ -28,6 +31,7 @@ from camera_system_app.ui.widgets import (
 
 class SettingsPage(BasePage):
     save_requested = Signal(object)
+    update_service_url_requested = Signal(str)
 
     def __init__(self, settings: AppSettings, config_file: str, parent=None) -> None:
         super().__init__(
@@ -52,6 +56,33 @@ class SettingsPage(BasePage):
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(14)
 
+        runtime = self._section(
+            content_layout,
+            "TX 运行状态",
+            "查看本机客户端状态与网卡地址；本页显示期间每 5 秒更新地址。",
+        )
+        runtime_form = QFormLayout()
+        runtime_form.setSpacing(12)
+        self._tx_status = QLabel("已开启 · TX 客户端正在运行")
+        self._tx_status.setAccessibleName("TX 客户端状态")
+        self._tx_status.setWordWrap(True)
+        self._jetson_addresses = QLabel("打开设置时读取本机地址")
+        self._jetson_addresses.setAccessibleName("Jetson 当前 IPv4 地址")
+        self._jetson_addresses.setWordWrap(True)
+        self._jetson_addresses.setTextInteractionFlags(
+            Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard
+        )
+        runtime_form.addRow("TX 客户端", self._tx_status)
+        runtime_form.addRow("Jetson 当前 IPv4", self._jetson_addresses)
+        runtime.addLayout(runtime_form)
+        self._refresh_network_button = QPushButton("刷新本机地址")
+        self._refresh_network_button.setAccessibleName("刷新 Jetson 地址")
+        self._refresh_network_button.clicked.connect(self._refresh_network_status)
+        runtime.addWidget(self._refresh_network_button)
+        self._address_refresh_timer = QTimer(self)
+        self._address_refresh_timer.setInterval(5000)
+        self._address_refresh_timer.timeout.connect(self._refresh_network_status)
+
         connection = self._section(
             content_layout,
             "服务连接",
@@ -59,8 +90,55 @@ class SettingsPage(BasePage):
         )
         connection_form = QFormLayout()
         connection_form.setSpacing(12)
-        connection_form.addRow("WSL 地址和端口", self._service_url)
+        address_row = QHBoxLayout()
+        self._update_service_url_button = QPushButton("更新传输与重建地址")
+        self._update_service_url_button.setAccessibleName("更新传输与重建地址")
+        self._update_service_url_button.setToolTip(
+            "仅保存原有 RX 地址；有线地址和其他选项请使用下方“保存设置”。"
+        )
+        self._update_service_url_button.clicked.connect(
+            lambda: self.update_service_url_requested.emit(self._service_url.text())
+        )
+        address_row.addWidget(self._service_url, 1)
+        address_row.addWidget(self._update_service_url_button)
+        connection_form.addRow("Wi-Fi RX 地址和端口", address_row)
+        connection_form.addRow("有线 RX 地址和端口", self._wired_service_url)
+        connection_form.addRow("RX 探测路径", self._health_path)
+        connection_form.addRow("照片上传路径", self._upload_path)
+        connection_form.addRow("上传去重", self._upload_deduplication_confirmed)
         connection.addLayout(connection_form)
+        connection_actions = QHBoxLayout()
+        connection_actions.setSpacing(12)
+        self._port_check_button = QPushButton("验证 RX 端口")
+        self._port_check_button.setAccessibleName("验证 RX 端口")
+        self._communication_check_button = QPushButton("验证 TX ↔ RX 通信")
+        self._communication_check_button.setAccessibleName("验证 TX 与 RX 通信")
+        connection_actions.addWidget(self._port_check_button, 1)
+        connection_actions.addWidget(self._communication_check_button, 1)
+        self._wired_check_button = QPushButton("验证有线 RX 通信")
+        self._wired_check_button.setAccessibleName("验证有线 RX 通信")
+        connection_actions.addWidget(self._wired_check_button, 1)
+        connection.addLayout(connection_actions)
+        connection_hint = QLabel(
+            "两条线路同时可用；在传输页面为每个任务选择 Wi-Fi 或网线。选定后不会自动换线。"
+        )
+        connection_hint.setObjectName("mutedText")
+        connection_hint.setWordWrap(True)
+        connection.addWidget(connection_hint)
+        self._connection_result = StatusBanner("尚未验证当前 RX 地址。", "info")
+        connection.addWidget(self._connection_result)
+        self._connection_probe = ConnectionProbe(self)
+        self._connection_probe.finished.connect(self._on_connection_checked)
+        self._port_check_button.clicked.connect(lambda: self._start_connection_check(True))
+        self._communication_check_button.clicked.connect(
+            lambda: self._start_connection_check(False)
+        )
+        self._wired_check_button.clicked.connect(
+            lambda: self._start_connection_check(False, wired=True)
+        )
+        self._service_url.textChanged.connect(self._reset_connection_result)
+        self._wired_service_url.textChanged.connect(self._reset_connection_result)
+        self._health_path.textChanged.connect(self._reset_connection_result)
 
         storage = self._section(
             content_layout,
@@ -114,9 +192,68 @@ class SettingsPage(BasePage):
         self.layout.addWidget(note)
         self.layout.addWidget(self._save_button)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_network_status()
+        self._address_refresh_timer.start()
+
+    def hideEvent(self, event) -> None:
+        self._address_refresh_timer.stop()
+        super().hideEvent(event)
+
+    def _refresh_network_status(self) -> None:
+        try:
+            addresses = local_ipv4_addresses()
+        except (OSError, RuntimeError) as exc:
+            self._jetson_addresses.setText("地址读取失败：{}".format(exc))
+            return
+        self._jetson_addresses.setText(
+            "\n".join("{} · {}".format(name, address) for name, address in addresses)
+            if addresses
+            else "未检测到可用 IPv4 地址，请检查网络连接。"
+        )
+
+    def _start_connection_check(self, port_only: bool, wired: bool = False) -> None:
+        self._port_check_button.setEnabled(False)
+        self._communication_check_button.setEnabled(False)
+        self._service_url.setEnabled(False)
+        self._wired_service_url.setEnabled(False)
+        self._wired_check_button.setEnabled(False)
+        self._connection_result.set_status(
+            "正在验证 {}，最多等待 3 秒……".format(
+                "RX 端口" if port_only else "TX ↔ RX 通信"
+            ),
+            "info",
+        )
+        endpoint = self._wired_service_url.text() if wired else self._service_url.text()
+        self._connection_probe.start(endpoint, port_only=port_only,
+                                     health_path=self._health_path.text().strip())
+
+    def _on_connection_checked(self, successful: bool, message: str) -> None:
+        self._port_check_button.setEnabled(True)
+        self._communication_check_button.setEnabled(True)
+        self._service_url.setEnabled(True)
+        self._wired_service_url.setEnabled(True)
+        self._wired_check_button.setEnabled(True)
+        self._connection_result.set_status(message, "success" if successful else "danger")
+
+    def _reset_connection_result(self) -> None:
+        self._connection_result.set_status("地址已更改，请重新验证连接。", "info")
+
     def _create_fields(self, settings: AppSettings) -> None:
         self._service_url = QLineEdit(settings.wsl_service_url)
         self._service_url.setPlaceholderText("例如：http://WSL-IP:8000")
+        self._wired_service_url = QLineEdit(settings.wired_service_url)
+        self._wired_service_url.setAccessibleName("有线 RX 地址和端口")
+        self._wired_service_url.setPlaceholderText("留空保留原传输方式；填写 RX 确认的有线地址")
+        self._health_path = QLineEdit(settings.health_path)
+        self._health_path.setPlaceholderText("RX 没有探测接口时留空")
+        self._upload_path = QLineEdit(settings.upload_path)
+        self._upload_deduplication_confirmed = QCheckBox("RX 已确认按 checksum 去重并复用 task_id")
+        self._upload_deduplication_confirmed.setChecked(settings.upload_deduplication_confirmed)
+        self._upload_deduplication_confirmed.setToolTip(
+            "仅在两个地址指向同一 RX，且 RX 已实现持久化、并发安全的上传去重后启用。"
+        )
         self._capture_root = QLineEdit(settings.capture_root)
         self._staging_root = QLineEdit(settings.transfer_staging_root)
         self._result_root = QLineEdit(settings.result_root)
@@ -125,6 +262,7 @@ class SettingsPage(BasePage):
         self._log_level.addItems(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
         self._log_level.setCurrentText(settings.log_level)
         self._max_ply_size_bytes = settings.max_ply_size_bytes
+        self._max_evaluation_size_bytes = settings.max_evaluation_size_bytes
         self._start_maximized = settings.start_maximized
         self._upload_timeout = SafeSpinBox()
         self._upload_timeout.setRange(1, 86400)
@@ -171,6 +309,10 @@ class SettingsPage(BasePage):
             "language": "zh_CN",
             "log_level": self._log_level.currentText(),
             "wsl_service_url": self._service_url.text(),
+            "wired_service_url": self._wired_service_url.text(),
+            "health_path": self._health_path.text(),
+            "upload_path": self._upload_path.text(),
+            "upload_deduplication_confirmed": self._upload_deduplication_confirmed.isChecked(),
             "capture_root": self._capture_root.text(),
             "transfer_staging_root": self._staging_root.text(),
             "result_root": self._result_root.text(),
@@ -181,6 +323,7 @@ class SettingsPage(BasePage):
             "reconstruction_timeout_seconds": self._reconstruction_timeout.value(),
             "download_timeout_seconds": self._download_timeout.value(),
             "max_ply_size_bytes": self._max_ply_size_bytes,
+            "max_evaluation_size_bytes": self._max_evaluation_size_bytes,
             "start_maximized": self._start_maximized,
         }
 

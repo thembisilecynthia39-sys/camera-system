@@ -1,6 +1,13 @@
 schema_version: "1.0"
 staging_root: /absolute/path/to/camera-system-runtime/staging
 server_url: http://192.168.1.100:8000
+# Wi-Fi 和有线地址须指向共享任务状态的同一 RX；所选通道不自动切换。
+wired_server_url: null
+# 原客户端使用 /health；RX 无此接口时设为 ""，由实际上传判断可用性。
+health_path: /health
+upload_path: /upload
+# 仅在 RX 确认按 checksum 持久去重、重复请求返回原 task_id 后启用。
+upload_deduplication_confirmed: false
 # 仅为旧部署兼容；Jetson 客户端和查看器不使用 WSL 文件路径。
 remote_task_root: /absolute/path/on/wsl/rx_tasks
 upload_timeout_seconds: 300
@@ -11,3 +18,5 @@ status_poll_interval_seconds: 2
 reconstruction_timeout_seconds: 21600
 download_timeout_seconds: 600
 max_ply_size_bytes: 2147483648
+max_evaluation_size_bytes: 2147483648
+transport: wifi  # 每次任务可用 --transport wifi 或 --transport wired 覆盖

@@ -6,13 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QLabel, QStackedWidget, QVBoxLayout, QWidget
 
-from camera_system_app.domain import (
-    CaptureCompletedEvent,
-    CaptureRuntimeState,
-    CaptureRuntimeStatus,
-)
 from camera_system_app.ui.design_tokens import SEMANTIC_DARK
-from camera_system_app.ui.widgets import StatusBanner
 
 
 class CaptureWorkspacePage(QWidget):
@@ -30,9 +24,6 @@ class CaptureWorkspacePage(QWidget):
         # Outer gutters belong on light document pages, not around a video wall.
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-
-        self._status = StatusBanner("正在准备采集服务…", "warning")
-        layout.addWidget(self._status)
 
         self._host = QStackedWidget()
         self._host.setObjectName("captureHost")
@@ -76,22 +67,3 @@ class CaptureWorkspacePage(QWidget):
         if self._host.indexOf(widget) < 0:
             self._host.addWidget(widget)
         self._host.setCurrentWidget(widget)
-
-    def set_runtime_state(self, state: CaptureRuntimeState) -> None:
-        successful = state.status in {
-            CaptureRuntimeStatus.READY,
-            CaptureRuntimeStatus.RECORDING,
-        }
-        self._status.set_status(
-            "{}  摄像头：{} 路".format(state.message, state.camera_count),
-            "success" if successful else "warning",
-        )
-
-    def show_capture_completed(self, event: CaptureCompletedEvent) -> None:
-        self._status.set_status(
-            "✓ 八个固定视角采集完成：{}".format(event.capture_dir),
-            "success",
-        )
-
-    def show_connection_warning(self, message: str) -> None:
-        self._status.set_status("摄像头断开提示：" + message, "warning")

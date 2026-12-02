@@ -378,6 +378,7 @@ class CaptureSession:
             self._queue_bundles[source.device_path] = queues
             self._producers[source.device_path] = producer
             self._monitoring_last_frame_count[source.device_path] = 0
+            self._startup_errors.pop(source.device_path, None)
 
         if self._running:
             producer.start()
@@ -444,6 +445,7 @@ class CaptureSession:
 
         # Stop old producer
         old_producer = self._producers[device_path]
+        was_paused = old_producer.is_paused
         if not old_producer.stop():
             raise CaptureSessionError(
                 f"Producer did not stop; source was not replaced: {device_path}"
@@ -457,8 +459,24 @@ class CaptureSession:
             pass
 
         # Create and start new source
-        new_source = FrameSource(device_path, new_config)
-        status = new_source.start()
+        try:
+            new_source = FrameSource(device_path, new_config)
+            status = new_source.start()
+        except Exception as error:
+            try:
+                old_producer.source.start()
+            except Exception as restore_error:
+                detail = (
+                    f"Cannot apply configuration for {device_path}: {error}; "
+                    f"failed to restore previous configuration: {restore_error}"
+                )
+                self.remove_source(device_path)
+                self._startup_errors[device_path] = detail
+                raise CaptureSessionError(detail) from restore_error
+            if was_paused:
+                old_producer.pause()
+            old_producer.start()
+            raise
 
         # Create new producer with existing queues
         new_producer = FrameProducer(
@@ -479,6 +497,8 @@ class CaptureSession:
                 break
 
         # Start new producer
+        if was_paused:
+            new_producer.pause()
         new_producer.start()
 
         logger.info(f"Source {device_path} replaced successfully")

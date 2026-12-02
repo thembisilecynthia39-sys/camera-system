@@ -64,6 +64,10 @@ def test_appearance_rejects_unknown_tone_mapping():
         AppearanceSettings(tone_mapping="filmic-unknown")
 
 
+def test_appearance_defaults_to_linear_super_splat_look():
+    assert AppearanceSettings().tone_mapping == "none"
+
+
 def test_appearance_round_trip_preserves_spherical_harmonic_degree():
     settings = AppearanceSettings(sh_degree=2)
 

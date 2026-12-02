@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from enum import Enum
 from pathlib import PurePosixPath
@@ -153,6 +154,74 @@ class PlyMetadata(BaseModel):
     chunk_size: int = Field(gt=0)
     chunk_count: int = Field(gt=0)
     created_at: Optional[datetime] = None
+
+
+class EvaluationMetrics(StrictModel):
+    """Average baseline metrics carried with an evaluation artifact."""
+
+    SSIM: float
+    PSNR: float
+    LPIPS: float
+
+    @model_validator(mode="after")
+    def validate_finite(self) -> "EvaluationMetrics":
+        if not all(math.isfinite(value) for value in (self.SSIM, self.PSNR, self.LPIPS)):
+            raise ValueError("evaluation metrics must be finite numbers")
+        return self
+
+
+class EvaluationMetadata(BaseModel):
+    """Metadata for the independently downloadable evaluation ZIP."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    magic: str
+    version: str
+    message_type: str
+    task_id: str = Field(min_length=1)
+    capture_id: str = Field(min_length=1)
+    filename: str
+    file_size: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    chunk_size: int = Field(gt=0)
+    chunk_count: int = Field(gt=0)
+    created_at: Optional[datetime] = None
+    gt_count: int = Field(ge=0)
+    render_count: int = Field(ge=0)
+    metrics_filename: str
+    metrics_chart_filename: str
+    metrics: EvaluationMetrics
+
+    @model_validator(mode="after")
+    def validate_contract(self) -> "EvaluationMetadata":
+        if (self.magic, self.version, self.message_type, self.filename) != (
+            "GOBJ",
+            "1.0",
+            "evaluation_result",
+            "evaluation.zip",
+        ):
+            raise ValueError("invalid evaluation metadata constants")
+        if self.gt_count != 8 or self.render_count != 8:
+            raise ValueError("evaluation must contain eight GT and eight Render images")
+        if self.metrics_filename != "results.json":
+            raise ValueError("metrics_filename must be results.json")
+        if self.metrics_chart_filename != "metrics_bar.png":
+            raise ValueError("metrics_chart_filename must be metrics_bar.png")
+        expected_chunks = math.ceil(self.file_size / self.chunk_size)
+        if self.chunk_count != expected_chunks:
+            raise ValueError("chunk_count does not match file_size/chunk_size")
+        return self
+
+
+class EvaluationAck(BaseModel):
+    """Successful response from the evaluation ACK endpoint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    message_type: str = Field(min_length=1)
+    task_id: str = Field(min_length=1)
+    capture_id: str = Field(min_length=1)
+    acknowledged_at: Optional[datetime] = None
 
 
 class AckResponse(BaseModel):

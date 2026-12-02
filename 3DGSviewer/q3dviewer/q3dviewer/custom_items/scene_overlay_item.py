@@ -190,7 +190,7 @@ class SceneOverlayItem(BaseItem):
         )
 
     @staticmethod
-    def _project_to_screen(widget, position):
+    def _project_to_screen(widget, position, viewport_size=None):
         try:
             view = np.asarray(widget.view_matrix, dtype=np.float64)
             projection = np.asarray(widget.get_projection_matrix(), dtype=np.float64)
@@ -202,8 +202,8 @@ class SceneOverlayItem(BaseItem):
         ndc = clip[:3] / clip[3]
         if not np.isfinite(ndc).all() or abs(ndc[0]) > 1.15 or abs(ndc[1]) > 1.15:
             return None
-        width = max(1, int(widget.width()))
-        height = max(1, int(widget.height()))
+        width, height = viewport_size if viewport_size is not None else (widget.width(), widget.height())
+        width, height = max(1, int(width)), max(1, int(height))
         return (
             float((ndc[0] + 1.0) * 0.5 * width),
             float((1.0 - ndc[1]) * 0.5 * height),
@@ -212,7 +212,8 @@ class SceneOverlayItem(BaseItem):
     def _paint_axis_labels(self, widget):
         if not self.options["axis"]:
             return
-        painter = QtGui.QPainter(widget)
+        paint_device = widget.create_paint_device()
+        painter = QtGui.QPainter(paint_device)
         painter.setRenderHints(
             QtGui.QPainter.RenderHint.Antialiasing
             | QtGui.QPainter.RenderHint.TextAntialiasing
@@ -222,8 +223,10 @@ class SceneOverlayItem(BaseItem):
         font.setBold(True)
         painter.setFont(font)
         metrics = painter.fontMetrics()
+        ratio = paint_device.devicePixelRatioF()
+        viewport_size = (paint_device.width() / ratio, paint_device.height() / ratio)
         for label in self.axis_labels():
-            point = self._project_to_screen(widget, label["position"])
+            point = self._project_to_screen(widget, label["position"], viewport_size)
             if point is None:
                 continue
             text = label["text"]

@@ -4,6 +4,11 @@ log_level: INFO
 
 # 必须填写 Jetson 能访问的 WSL/服务器地址，不能填写 127.0.0.1。
 wsl_service_url: http://192.168.1.100:8000
+# 设为 Windows/WSL 实际可达的有线地址；留空使用原地址。
+wired_service_url: ""
+health_path: /health  # RX 未提供探测接口时设为 ""
+upload_path: /upload
+upload_deduplication_confirmed: false
 
 # 相对路径以发布目录为基准；也可以填写绝对路径。
 capture_root: captures

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ from camera_system_app.domain import CaptureRuntimeStatus
 from camera_system_app.infrastructure.adapters import MultiWebcamCaptureAdapter
 from camera_system_app.testing import FakeCameraBackend
 from multiwebcam.pipeline.session import CaptureSession
+from multiwebcam.quality.guidance import CaptureGuidance
 from multiwebcam.quality.metrics import ObjectRegion, evaluate_capture_set
 from multiwebcam.sources.frame_packet import FramePacket
 from multiwebcam.ui.coordinator import CaptureCoordinator
@@ -177,6 +179,80 @@ def test_capture_adapter_forwards_completed_event(qapp, tmp_path):
     assert completed[0].completed_angles == TASK_ANGLES
 
 
+def _guidance():
+    return CaptureGuidance(
+        current_angle_deg=0,
+        readiness_percent=80.0,
+        readiness_label="READY",
+        progress_percent=0.0,
+        next_angle_deg=0,
+        completed_angles=(),
+        suggested_retake_angle=None,
+        warning=None,
+        ready_to_capture=True,
+        loop_complete=False,
+    )
+
+
+def test_capture_adapter_deduplicates_progress_while_forwarding_angle_changes(qapp, tmp_path):
+    adapter = MultiWebcamCaptureAdapter(tmp_path, coordinator_factory=_FakeCoordinator)
+    states = []
+    adapter.state_changed.connect(states.append)
+    guidance = _guidance()
+
+    for readiness in range(60, 90):
+        adapter.coordinator.capture_progress_changed.emit(
+            replace(guidance, readiness_percent=float(readiness))
+        )
+
+    assert len(states) == 1
+    assert states[0].completed_angles == ()
+
+    adapter.coordinator.capture_progress_changed.emit(
+        replace(guidance, completed_angles=(0,), current_angle_deg=45, progress_percent=12.5)
+    )
+    assert len(states) == 2
+    assert states[-1].completed_angles == (0,)
+    assert states[-1].current_angle_deg == 45
+    assert states[-1].progress_percent == 12.5
+    adapter.stop()
+
+
+def test_capture_adapter_deduplicates_identical_runtime_notifications(qapp, tmp_path):
+    adapter = MultiWebcamCaptureAdapter(tmp_path, coordinator_factory=_FakeCoordinator)
+    states = []
+    adapter.state_changed.connect(states.append)
+
+    for _ in range(30):
+        adapter.coordinator.runtime_state_changed.emit(
+            "ready", {"message": "Ready", "camera_count": 1}
+        )
+
+    assert len(states) == 1
+    adapter.coordinator.runtime_state_changed.emit(
+        "unavailable", {"message": "Disconnected", "camera_count": 0}
+    )
+    assert len(states) == 2
+    assert states[-1].status is CaptureRuntimeStatus.UNAVAILABLE
+    assert states[-1].camera_count == 0
+    adapter.stop()
+
+
+def test_capture_progress_does_not_replace_recording_status(qapp, tmp_path):
+    adapter = MultiWebcamCaptureAdapter(tmp_path, coordinator_factory=_FakeCoordinator)
+    states = []
+    adapter.state_changed.connect(states.append)
+    adapter.coordinator.runtime_state_changed.emit(
+        "recording", {"message": "Recording", "camera_count": 1}
+    )
+
+    adapter.coordinator.capture_progress_changed.emit(_guidance())
+
+    assert states[-1].status is CaptureRuntimeStatus.RECORDING
+    assert states[-1].message == "Recording"
+    adapter.stop()
+
+
 def test_capture_adapter_rebinds_grid_after_async_capture_is_available(qapp, tmp_path):
     adapter = MultiWebcamCaptureAdapter(
         tmp_path,
@@ -226,11 +302,10 @@ def test_real_adapter_reuses_capture_only_grid_view(qapp, tmp_path):
 
     assert isinstance(adapter.current_view, GridView)
     assert adapter.current_view._capture_only is True
+    assert adapter.current_view._nav_buttons[3].isHidden()
     assert adapter.current_view._nav_buttons[4].isHidden()
-    assert adapter.current_view._nav_buttons[5].isHidden()
     assert type(adapter.current_view._model_view) is QWidget
     assert not adapter.coordinator._staging_scan_timer.isActive()
-    assert not adapter.current_view._bottom_status._ping_timer.isActive()
     assert ("tx_rx" in sys.modules) is txrx_was_loaded
     assert (
         "multiwebcam.ui.views.gaussian_model_view" in sys.modules

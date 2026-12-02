@@ -28,7 +28,7 @@ Camera System 是运行在 Jetson 上的统一 Qt 桌面应用，串联多摄像
 - Python 3.8；
 - JetPack/Ubuntu 原生 PyQt5、OpenCV/GStreamer、CUDA、TensorRT 和
   OpenGL/EGL；
-- 8 路 V4L2 USB 摄像头；
+- 4 路 V4L2 USB 摄像头（3 路 USB2.0 + 1 路 USB3.0）；
 - Jetson 能通过 HTTP 访问的 WSL 或 Linux 重建服务。
 
 其他 Linux 环境可用于纯 Python 测试，但未作为摄像头、硬件解码或 OpenGL
@@ -39,7 +39,7 @@ Camera System 是运行在 Jetson 上的统一 Qt 桌面应用，串联多摄像
 | 目录 | 职责 |
 |---|---|
 | [`src/camera_system_app`](src/camera_system_app) | 统一桌面应用、配置、诊断、工作流与后台任务 |
-| [`multiwebcam`](multiwebcam/README.md) | 摄像头发现、预览、录制、八视角采集、质量检查和角度引导 |
+| [`multiwebcam`](multiwebcam/README.md) | 摄像头发现、预览、录制、八视角采集和质量检查 |
 | [`Tx_Rx`](Tx_Rx/README.md) | 任务清单、ZIP 上传、重建轮询、断点下载、校验和 ACK |
 | [`3DGSviewer/q3dviewer`](3DGSviewer/q3dviewer/README.md) | 点云、网格和 Gaussian Splat 查看 |
 
@@ -50,13 +50,15 @@ Camera System 是运行在 Jetson 上的统一 Qt 桌面应用，串联多摄像
 端到端数据流：
 
 ```text
-8 路 USB 摄像头
+4 路 USB 摄像头（3 路 USB2.0 + 1 路 USB3.0）
   → 多视角 JPEG、时间戳和质量元数据
   → staging/task.json 与 ZIP
   → HTTP 上传、WSL 重建、状态轮询
   → Range 下载并校验 3DGS.ply
   → 内嵌 Gaussian 查看器
 ```
+
+文中的“八视角采集”指物体的八个采集角度，摄像头数量为四路。
 
 ## 快速开始
 
@@ -129,7 +131,13 @@ wsl_service_url: http://192.168.1.100:8000
 ```
 
 这里必须填写 Jetson 可访问的主机地址，不能填写 Jetson 自身的
-`127.0.0.1`，也不能填写 WSL 文件路径。主要配置项：
+`127.0.0.1`，也不能填写 WSL 文件路径。设置页可直接验证当前输入的地址，验证前无需保存：
+
+- **验证 RX 端口**：检查 TCP 连接，成功后显示 TX 与 RX 的实际连接地址和端口。
+- **验证 TX ↔ RX 通信**：请求 `/health`，要求 HTTP 200 且 JSON 中 `status=ok`。
+
+检查异步执行，最多等待 3 秒；结果显示耗时及失败原因。更改地址后需重新验证。
+主要配置项：
 
 | 配置项 | 含义 | 示例默认值 |
 |---|---|---|

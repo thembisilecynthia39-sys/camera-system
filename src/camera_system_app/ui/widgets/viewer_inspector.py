@@ -207,6 +207,11 @@ class ViewerInspector(QWidget):
         self.camera_mode_combo.addItem("轨道 Orbit", CameraMode.ORBIT.value)
         self.camera_mode_combo.addItem("飞行 Fly", CameraMode.FLY.value)
         self.camera_mode_combo.setAccessibleName("Inspector 相机导航模式")
+        self.camera_mode_combo.setToolTip(
+            "轨道：右键围绕观察目标自由旋转，可连续上下翻转。\n"
+            "飞行：右键在原地转头。\n"
+            "左键平移，滚轮缩放；Shift+右键在原地转头。"
+        )
         self.fly_speed = self._double(0.05, 20.0, 1.0, 0.1)
         self.bookmark_combo = SafeComboBox()
         self.bookmark_combo.setAccessibleName("Inspector 相机书签")
@@ -242,6 +247,9 @@ class ViewerInspector(QWidget):
         self.tone_mapping_combo.addItem("ACES", "aces")
         self.tone_mapping_combo.addItem("Reinhard", "reinhard")
         self.tone_mapping_combo.addItem("关闭", "none")
+        self.tone_mapping_combo.setCurrentIndex(
+            self.tone_mapping_combo.findData("none")
+        )
         self.sh_degree_combo = SafeComboBox()
         self.sh_degree_combo.addItem("DC（0 阶）", 0)
         self.sh_degree_combo.addItem("SH 1 阶", 1)
@@ -249,6 +257,9 @@ class ViewerInspector(QWidget):
         self.sh_degree_combo.addItem("SH 3 阶", 3)
         self.sh_degree_combo.setCurrentIndex(self.sh_degree_combo.findData(3))
         self.sh_degree_combo.setAccessibleName("球谐颜色质量")
+        self.sh_degree_combo.setToolTip(
+            "设置球谐颜色的最高计算阶数。模型对应阶的系数为零时，提高阶数不会改变画面。"
+        )
         appearance_form.addRow("曝光", self.exposure)
         appearance_form.addRow("色调映射", self.tone_mapping_combo)
         appearance_form.addRow("球谐质量", self.sh_degree_combo)

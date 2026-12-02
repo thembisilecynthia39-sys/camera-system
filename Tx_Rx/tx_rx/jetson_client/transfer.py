@@ -14,7 +14,7 @@ from urllib.parse import quote
 import requests
 
 from tx_rx.config import TxRxConfig, load_config
-from tx_rx.jetson_client.http_client import direct_session, network_timeout
+from tx_rx.jetson_client.http_client import endpoint_session, network_timeout
 from tx_rx.jetson_client.task_manifest import TaskPackageResult, build_configured_task_package
 from tx_rx.jetson_client.uploader import TaskUploadResult, upload_staged_task
 from tx_rx.protocol.models import AckResponse, PlyMetadata, StatusResponse, TaskStatus
@@ -37,7 +37,7 @@ def poll_status(
 ) -> StatusResponse:
     """Poll until reconstruction finishes, fails, times out, or is cancelled."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     deadline = time.monotonic() + config.reconstruction_timeout_seconds
     while True:
         _check_cancel(cancel_check)
@@ -72,7 +72,7 @@ def get_status(
 ) -> StatusResponse:
     """Query and validate one remote task status without polling."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     try:
         response = client.get(
             f"{config.server_url}/status/{quote(task_id, safe='')}",
@@ -97,7 +97,7 @@ def get_ply_metadata(
 ) -> PlyMetadata:
     """Fetch and strictly validate result metadata."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     try:
         response = _cancellable_request(
             client,
@@ -134,7 +134,7 @@ def download_ply(
 ) -> Path:
     """Stream validated HTTP ranges to .part and atomically publish 3DGS.ply."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     if config.result_layout == "capture_flat":
         result_dir = config.result_root
         final_filename = f"{metadata.capture_id}3DGS.ply"
@@ -239,7 +239,7 @@ def acknowledge_result(
         "file_size": metadata.file_size,
         "sha256": metadata.sha256,
     }
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     try:
         response = _cancellable_request(
             client,
@@ -267,12 +267,16 @@ def run_transfer(
     cancel_check: Optional[CancelCheck] = None,
     progress_callback: Optional[ProgressCallback] = print,
     selected_images: Optional[List[str]] = None,
+    transport: Optional[str] = None,
 ) -> Path:
     """Run the complete package, upload, reconstruction, download, and ACK flow."""
 
     config = load_config(config_path)
+    if transport is not None:
+        config = TxRxConfig.model_validate({**config.model_dump(), "transport": transport})
     if "127.0.0.1" in config.server_url or "localhost" in config.server_url:
         raise TransferError("server_url must contain the actual WSL IP, not localhost")
+    session = endpoint_session(config, session)
     package: TaskPackageResult = build_configured_task_package(
         capture_dir,
         config_path,
@@ -286,6 +290,7 @@ def run_transfer(
         config_path,
         session,
         cancel_check=cancel_check,
+        transport=config.transport,
     )
     if progress_callback:
         progress_callback(f"task_id={uploaded.task_id} upload_status={uploaded.upload_response.status}")
@@ -400,6 +405,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture-dir", required=True, type=Path)
     parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--transport", choices=("wifi", "wired"),
+                        help="manually select one HTTP line for this task")
     parser.add_argument(
         "--image",
         action="append",
@@ -409,7 +416,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        run_transfer(args.capture_dir, args.config, selected_images=args.selected_images)
+        run_transfer(args.capture_dir, args.config, selected_images=args.selected_images,
+                     transport=args.transport)
     except Exception as exc:
         parser.exit(1, f"transfer failed: {exc}\n")
     return 0

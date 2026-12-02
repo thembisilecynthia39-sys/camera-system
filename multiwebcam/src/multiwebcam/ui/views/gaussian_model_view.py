@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 LIGHTWEIGHT_MAX_GAUSSIANS = 80_000
 HIGH_QUALITY_MAX_GAUSSIANS = 240_000
 HIGH_QUALITY_FRAME_INTERVAL_MS = 100
+INTERACTIVE_MAX_GAUSSIANS = 120_000
 
 
 class GaussianModelView(QWidget):
@@ -60,7 +61,7 @@ class GaussianModelView(QWidget):
         self._axis_checkbox = check_box("显示坐标系")
         self._axis_checkbox.setChecked(True)
         self._high_quality_checkbox = check_box("高质量预览")
-        self._high_quality_checkbox.setChecked(False)
+        self._high_quality_checkbox.setChecked(True)
         self._high_quality_checkbox.setToolTip(
             "启用最多 24 万个 Gaussian、最高 3 阶球谐颜色和视深排序；加载与交互会更慢"
         )
@@ -140,6 +141,7 @@ class GaussianModelView(QWidget):
             self._warmup_frames = max(self._warmup_frames, 3)
             self._render_timer.start()
         else:
+            self._end_interaction()
             self._render_timer.stop()
 
     def set_auto_orbit(self, enabled: bool) -> None:
@@ -167,7 +169,6 @@ class GaussianModelView(QWidget):
     def set_high_quality_preview(self, enabled: bool) -> None:
         """Switch between the lightweight preview and the full-quality path."""
         if self._gaussian_item is not None:
-            self._gaussian_item.sort_enabled = enabled
             self._gaussian_item.request_sort()
         if self._interacting or (self._gl_widget is not None and self._gl_widget.auto_orbit):
             self._render_timer.setInterval(
@@ -191,7 +192,9 @@ class GaussianModelView(QWidget):
         self._interacting = True
         self._gl_widget.auto_orbit = False
         if self._gaussian_item is not None:
-            self._gaussian_item.sort_suspended = True
+            self._gaussian_item.set_interactive_preview(
+                True, max_gaussians=INTERACTIVE_MAX_GAUSSIANS
+            )
         if self._orbit_checkbox.isChecked():
             self._orbit_checkbox.blockSignals(True)
             self._orbit_checkbox.setChecked(False)
@@ -206,9 +209,7 @@ class GaussianModelView(QWidget):
     def _end_interaction(self) -> None:
         self._interacting = False
         if self._gaussian_item is not None:
-            self._gaussian_item.sort_suspended = False
-            if self._gaussian_item.sort_enabled:
-                self._gaussian_item.request_sort()
+            self._gaussian_item.set_interactive_preview(False)
         self._warmup_frames = max(self._warmup_frames, 2)
         self._render_timer.setInterval(50)
         if self._active:
@@ -312,10 +313,9 @@ class GaussianModelView(QWidget):
         self._gl_widget.enable_show_center = False
         self._gl_widget.enable_depth_picking = False
         self._gaussian_item = GaussianItem(
-            sort_enabled=self._high_quality_checkbox.isChecked(),
+            sort_enabled=True,
             sort_backend="opengl",
-            sort_min_interval=0.3,
-            sort_direction_threshold=0.05,
+            sort_min_interval=0.1,
         )
         class VisibleAxisItem(AxisItem):
             def paint(self):

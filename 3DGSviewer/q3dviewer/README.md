@@ -138,7 +138,7 @@ use:
 gaussian_viewer --fast-preview
 ```
 
-The quality path includes five rendering improvements:
+The quality path includes six rendering improvements:
 
 1. Transparent splats are sorted by camera-space depth. Sorting is refreshed
    for every view-direction change, and power-of-two GPU sort padding is kept
@@ -146,23 +146,49 @@ The quality path includes five rendering improvements:
 2. Standard 3DGS PLY spherical-harmonics fields (`f_dc_*` and
    `f_rest_0` through `f_rest_44`) are loaded and evaluated through degree 3,
    preserving view-dependent color.
-3. The low-pass covariance used for anti-aliasing applies determinant-based
-   opacity compensation, preventing filtered splats from becoming too bright.
+3. The screen-space filter adds 0.075 pixel variance, matching SuperSplat's
+   effective pixel footprint. The standard path retains source opacity rather
+   than applying unconditional determinant-based attenuation to small splats.
 4. Projection, focal length, viewport size, aspect ratio, and device pixel
    ratio are refreshed together when the OpenGL widget is resized.
-5. Gaussian fragments use a normalized three-sigma truncated kernel and
+5. Gaussian fragments use a normalized SuperSplat-compatible kernel truncated at
+   Mahalanobis distance 8 (`exp(-4)`) and
    premultiplied-alpha output with `One / OneMinusSourceAlpha` blending,
    reducing dark borders, bright halos, and visible quad edges.
+6. Live scenes and sized exports accumulate color in RGBA16F before conversion
+   to the displayed or exported 8-bit image. Weak opacity contributions remain
+   visible, and fully opaque splats can cover a pixel without a 0.99 alpha cap.
 
 Lower-quality features can also be selected independently with
 `--max-gaussians`, `--no-sort`, and `--dc-only`. Run
 `gaussian_viewer --help` for all options.
 
-When embedded by Camera System on Jetson, these quality levels switch
-automatically: mouse/keyboard interaction pauses depth sorting, evaluates only
-DC color, and draws at most 120,000 splats. Releasing the controls performs one
-full-quality SH and depth-sorted render, then the viewer stops continuous idle
-repainting to reduce GPU load.
+When embedded by Camera System on Jetson, models of up to 120,000 splats retain
+full SH and depth sorting during mouse/keyboard interaction. Larger models use
+a deterministic sample of at most 120,000 splats with DC color; that sample is
+sorted on the CPU whenever the view direction changes. Camera translation alone
+does not require a new depth order. Releasing the controls restores full-quality
+SH and full-model sorting, then stops continuous idle repainting.
+
+Sized still capture finishes pending uploads and sorts in the capture frame,
+temporarily suspending preview reduction and restoring the previous state even
+on failure. The explicit Qt framebuffer format includes color and depth/stencil
+attachments. A reusable live framebuffer preserves depth when presenting the
+scene to Qt; text and XYZ labels paint into the active scene or export target.
+The float path retains Qt's presentation attachment across repaints, avoiding
+discard/blit flickering during click and focus changes on Jetson.
+`GaussianItem.performance_metrics()` reports `interactive_preview`,
+`reduced_preview`, `draw_gaussians`, `render_sh_degree`, `sort_enabled`, and
+`sort_suspended` (full-model sorting only), alongside the existing GPU counters.
+Existing appearance defaults and saved appearance settings are unchanged.
+
+In the embedded result page, choose **参数 → 相机 → 导航模式 → 轨道 Orbit**
+for model inspection. Right-drag rotates around the observation target using
+the current screen-right/up axes, including continuous turns through the poles.
+Left-drag pans and the wheel zooms. Release and drag again when the pointer
+reaches a window edge; the camera keeps its orientation. **飞行 Fly** and
+Shift+right-drag turn the camera in place. Saved navigation modes are restored
+when opening a project; use **适配** to center the model again if necessary.
 
 ![Gaussian Viewer GIF](https://qiita-image-store.s3.ap-northeast-1.amazonaws.com/0/149168/441e6f5a-214d-f7c1-11bf-5fa79e63b38e.gif)
 

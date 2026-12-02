@@ -2,7 +2,6 @@
 
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,15 +18,26 @@ def qapp():
     yield app
 
 
-def test_high_quality_preview_is_disabled_by_default(qapp):
+def test_default_preview_loads_degree_three_sh_with_depth_sorting(qapp, tmp_path):
+    path = tmp_path / "scene.ply"
+    _write_binary_gaussian_ply(path)
     view = gaussian_view.GaussianModelView()
+    loaded = []
+    view.model_loaded.connect(loaded.append)
 
-    assert view._high_quality_checkbox.text() == "高质量预览"
-    assert not view._high_quality_checkbox.isChecked()
-    assert "24 万个 Gaussian" in view._high_quality_checkbox.toolTip()
-    assert gaussian_view.HIGH_QUALITY_MAX_GAUSSIANS == 240_000
+    try:
+        view.load_model(path)
+        deadline = time.monotonic() + 3.0
+        while not loaded and time.monotonic() < deadline:
+            QTest.qWait(10)
 
-    view.shutdown()
+        assert loaded == ["scene.ply"]
+        assert view._gaussian_item.gs_data.shape == (4, 59)
+        assert view._gaussian_item.gs_data[0, 14:17].tolist() == [0.0, 15.0, 30.0]
+        assert view._gaussian_item.sort_enabled
+        assert view._gaussian_item.render_controller.appearance_uniforms()["tone_mapping"] == 0
+    finally:
+        view.shutdown()
 
 
 def test_quality_toggle_reloads_current_model(qapp, monkeypatch, tmp_path):
@@ -37,36 +47,68 @@ def test_quality_toggle_reloads_current_model(qapp, monkeypatch, tmp_path):
     reloaded = []
     monkeypatch.setattr(view, "load_model", reloaded.append)
 
-    view._high_quality_checkbox.setChecked(True)
+    view._high_quality_checkbox.setChecked(False)
 
     assert reloaded == [model_path]
     view.shutdown()
 
 
-def test_high_quality_interaction_defers_sort_until_release(qapp):
-    class FakeGaussianItem:
-        sort_enabled = True
-        sort_suspended = False
-        sort_requests = 0
-
-        def request_sort(self):
-            self.sort_requests += 1
-
+@pytest.mark.parametrize("count", [4, 120_001])
+def test_interaction_only_reduces_large_models_and_release_restores_quality(qapp, count):
     view = gaussian_view.GaussianModelView()
     view._high_quality_checkbox.setChecked(True)
-    view._gl_widget = SimpleNamespace(auto_orbit=False)
-    view._gaussian_item = FakeGaussianItem()
+    view._ensure_renderer()
+    data = np.zeros((count, 59), dtype=np.float32)
+    view._gaussian_item.set_data(gs_data=data, validated=True)
 
     view._begin_interaction()
 
-    assert view._gaussian_item.sort_suspended
+    metrics = view._gaussian_item.performance_metrics()
+    assert metrics["interactive_preview"]
+    assert metrics["draw_gaussians"] == min(count, 120_000)
+    assert metrics["render_sh_degree"] == (0 if count > 120_000 else 3)
+    assert metrics["sort_suspended"] == (count > 120_000)
+    assert metrics["sort_enabled"]
     assert view._render_timer.interval() == gaussian_view.HIGH_QUALITY_FRAME_INTERVAL_MS
 
+    view._gaussian_item.prev_Rz[:] = 0
     view._end_interaction()
 
-    assert not view._gaussian_item.sort_suspended
-    assert view._gaussian_item.sort_requests == 1
+    metrics = view._gaussian_item.performance_metrics()
+    assert not metrics["interactive_preview"]
+    assert not metrics["sort_suspended"]
+    assert metrics["draw_gaussians"] == count
+    assert metrics["render_sh_degree"] == 3
+    assert np.isinf(view._gaussian_item.prev_Rz).all()
     assert view._render_timer.interval() == 50
+    view.shutdown()
+
+
+def test_lightweight_preview_keeps_depth_sorting(qapp):
+    view = gaussian_view.GaussianModelView()
+    view._ensure_renderer()
+
+    view._high_quality_checkbox.setChecked(False)
+
+    assert view._gaussian_item.sort_enabled
+    view.shutdown()
+
+
+def test_leaving_workspace_ends_reduced_preview(qapp):
+    view = gaussian_view.GaussianModelView()
+    view._ensure_renderer()
+    view._gaussian_item.set_data(
+        gs_data=np.zeros((120_001, 59), dtype=np.float32), validated=True
+    )
+    view.set_active(True)
+    view._begin_interaction()
+
+    view.set_active(False)
+
+    assert not view._interacting
+    assert not view._gaussian_item.interactive_preview
+    assert not view._gaussian_item.sort_suspended
+    assert not view._render_timer.isActive()
     view.shutdown()
 
 

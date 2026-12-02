@@ -27,6 +27,7 @@ class ReconstructionBindings(QObject):
         self._history_timer.timeout.connect(self._refresh_history_now)
         self._logger = logging.getLogger("camera_system_app.ui.reconstruction")
         window.transfer_page.start_requested.connect(self.start)
+        window.transfer_page.transport_selected.connect(self._set_transport)
         window.transfer_page.open_result_requested.connect(self.open_result)
         window.transfer_page.select_images_requested.connect(
             self.select_manual_images
@@ -39,6 +40,7 @@ class ReconstructionBindings(QObject):
         )
         if settings_manager is not None:
             window.settings_page.save_requested.connect(self._reload_settings)
+            window.settings_page.update_service_url_requested.connect(self._reload_settings)
 
     def initialize(self) -> None:
         jobs = self.workflow.restore()
@@ -61,13 +63,23 @@ class ReconstructionBindings(QObject):
             None,
         )
         if completed:
-            self.window.result_page.set_result_available(str(completed.result_path))
+            self._apply_result_context(completed)
 
     def register_capture(self, event) -> None:
         job = self.workflow.register_capture(event)
         self.window.transfer_page.set_job(job)
         self._refresh_history()
         self.window.statusBar().showMessage("● 八角度采集已就绪，可上传并重建")
+
+    def _set_transport(self, job_id: str, transport: str) -> None:
+        try:
+            job = self.workflow.set_transport(job_id, transport)
+        except Exception as exc:
+            self.window.transfer_page.set_job(self.workflow.repository.get(job_id))
+            self.window.transfer_page._banner.set_status(user_message(exc), "danger")
+            return
+        self.window.transfer_page.set_job(job)
+        self._refresh_history()
 
     def start(self, job_id: str) -> None:
         if self._worker is not None:
@@ -159,7 +171,20 @@ class ReconstructionBindings(QObject):
         self.window.navigation.setCurrentRow(1)
 
     def open_result(self, local_path: str) -> None:
-        self.window.result_page.set_result_available(local_path)
+        path = Path(local_path).resolve()
+        job = next(
+            (
+                candidate
+                for candidate in self.workflow.repository.all()
+                if candidate.result_path and candidate.result_path == path
+            ),
+            None,
+        )
+        if job is not None:
+            self._apply_result_context(job)
+        else:
+            self.window.result_page.set_result_available(str(path))
+            self.window.evaluation_page.set_evaluation(None, {}, "")
         self.window.navigation.setCurrentRow(2)
         self.window.result_page.open_current_result()
 
@@ -178,12 +203,31 @@ class ReconstructionBindings(QObject):
         )
 
     def _on_result_available(self, event) -> None:
-        self.window.result_page.set_result_available(str(event.local_path))
-        self.window.transfer_page.set_job(self.workflow.repository.get(event.job_id))
+        job = self.workflow.repository.get(event.job_id)
+        self._apply_result_context(job, event=event)
+        self.window.transfer_page.set_job(job)
         self._refresh_history()
-        self.window.statusBar().showMessage(
-            "● 重建完成：{}".format(event.local_path)
+        message = "● 重建完成：{}".format(event.local_path)
+        if job.evaluation_error and not job.evaluation_path:
+            message += "；评估结果暂不可用"
+        self.window.statusBar().showMessage(message)
+
+    def _apply_result_context(self, job, event=None) -> None:
+        self.window.result_page.set_result_available(str(job.result_path))
+        evaluation_path = job.evaluation_path
+        evaluation_metrics = job.evaluation_metrics
+        if event is not None:
+            evaluation_path = event.evaluation_path or evaluation_path
+            evaluation_metrics = event.evaluation_metrics or evaluation_metrics
+        self.window.evaluation_page.set_evaluation(
+            evaluation_path,
+            evaluation_metrics or {},
+            job.capture_id,
         )
+        if job.evaluation_error and not evaluation_path:
+            self.window.statusBar().showMessage(
+                "● 任务 {} 已完成，但评估结果暂不可用".format(job.capture_id)
+            )
 
     def _on_failed(self, error) -> None:
         message = user_message(error, "传输与重建")
@@ -196,7 +240,7 @@ class ReconstructionBindings(QObject):
             except Exception:
                 pass
         self._refresh_history()
-        self.window.transfer_page._banner.set_status(message, "error")
+        self.window.transfer_page._banner.set_status(message, "danger")
         if getattr(error, "code", None) in {
             ErrorCode.SERVICE_UNAVAILABLE,
             ErrorCode.TIMEOUT,
@@ -237,3 +281,6 @@ class ReconstructionBindings(QObject):
     def _reload_settings(self, _values) -> None:
         if self.settings_manager is not None:
             self.workflow.settings = self.settings_manager.load()
+            self.window.transfer_page.set_service_url(
+                self.workflow.settings.wsl_service_url, self.workflow.settings.wired_service_url
+            )

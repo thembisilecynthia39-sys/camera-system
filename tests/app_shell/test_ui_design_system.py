@@ -299,13 +299,20 @@ def test_numbered_navigation_preserves_page_indexes(
     context = build_context(project_root=str(PROJECT_ROOT))
     window = MainWindow(context.paths, context.settings)
 
-    assert window.navigation.count() == 6
+    assert window.navigation.count() == 7
     assert window.navigation.item(0).text().startswith("01")
+    assert window.navigation.item(2).text().startswith("03")
+    assert window.navigation.item(3).text().startswith("04")
+    assert window.navigation.item(4).text().startswith("05")
     assert window.navigation.item(5).text().startswith("06")
+    assert window.navigation.item(6).text().startswith("07")
+    assert "评估" in window.findChild(QLabel, "navigationSection").text()
 
     window.navigation.setCurrentRow(2)
 
     assert window.stack.currentWidget() is window.result_page
+    window.navigation.setCurrentRow(3)
+    assert window.stack.currentWidget() is window.evaluation_page
     _delete_widget(window, qapp)
 
 
@@ -344,7 +351,7 @@ def test_capture_empty_state_opens_diagnostics(
     )
     window.capture_page._empty_state.linkActivated.emit("diagnostics")
 
-    assert window.navigation.currentRow() == 5
+    assert window.navigation.currentRow() == 6
 
 
 def test_result_viewer_has_actionable_empty_state(qapp, tmp_path):

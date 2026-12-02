@@ -173,14 +173,16 @@ class SourceTile(QFrame):
 
     def set_connected(self, connected: bool) -> None:
         """Update the tile's connection state without changing quality data."""
+        if connected == self._connected:
+            return
         self._connected = connected
         if self._ignored:
             return
-        self._state_chip.setText("在线" if connected else "未连接")
-        self._state_chip.setProperty("status", "online" if connected else "muted")
-        self._state_dot.setProperty("status", "good" if connected else "muted")
-        self._repolish(self._state_chip)
-        self._repolish(self._state_dot)
+        self._set_state(
+            "在线" if connected else "未连接",
+            "online" if connected else "muted",
+            "good" if connected else "muted",
+        )
 
     def display_frame(self, pixmap: QPixmap) -> None:
         """Update the displayed frame. No-op when ignored."""
@@ -201,15 +203,12 @@ class SourceTile(QFrame):
         self._quality_label.setText(f"质量: {quality}")
         self._quality_label.setToolTip(summary)
         visual_level = level if level in {"good", "warn", "bad"} else "muted"
-        self._quality_label.setProperty("level", visual_level)
-        self._repolish(self._quality_label)
+        if self._quality_label.property("level") != visual_level:
+            self._quality_label.setProperty("level", visual_level)
+            self._repolish(self._quality_label)
         if self._connected and not self._ignored:
             state_text = {"good": "在线", "warn": "警告", "bad": "严重"}.get(visual_level, "在线")
-            self._state_chip.setText(state_text)
-            self._state_chip.setProperty("status", visual_level)
-            self._state_dot.setProperty("status", visual_level)
-            self._repolish(self._state_chip)
-            self._repolish(self._state_dot)
+            self._set_state(state_text, visual_level, visual_level)
 
     def set_queue_visible(self, visible: bool) -> None:
         """Show/hide queue label based on recording state."""
@@ -239,12 +238,7 @@ class SourceTile(QFrame):
         self._connected = False
         self._frame_label.setText(message)
         self._stats_label.setText("--")
-        self._state_chip.setText("离线")
-        self._state_chip.setProperty("status", "muted")
-        self._state_dot.setProperty("status", "bad")
-        self._repolish(self._state_dot)
-        self._state_chip.style().unpolish(self._state_chip)
-        self._state_chip.style().polish(self._state_chip)
+        self._set_state("离线", "muted", "bad")
 
     def set_focus_enabled(self, enabled: bool, reason: str = "") -> None:
         """Enable/disable focus button. Shows reason text when disabled."""
@@ -281,20 +275,29 @@ class SourceTile(QFrame):
         if checked:
             self._frame_label.clear()
             self._frame_label.setText("摄像头已忽略")
-            self._state_chip.setText("忽略")
-            self._state_chip.setProperty("status", "muted")
-            self._state_dot.setProperty("status", "muted")
+            self._set_state("忽略", "muted", "muted")
             self._frame_label.setProperty("ignored", "true")
             self._focus_btn.setEnabled(False)
         else:
             self._frame_label.setText("")
-            self.set_connected(self._connected)
+            self._set_state(
+                "在线" if self._connected else "未连接",
+                "online" if self._connected else "muted",
+                "good" if self._connected else "muted",
+            )
             self._frame_label.setProperty("ignored", "false")
             self._focus_btn.setEnabled(True)
         self._repolish(self._frame_label)
-        self._state_chip.style().unpolish(self._state_chip)
-        self._state_chip.style().polish(self._state_chip)
-        self._repolish(self._state_dot)
+
+    def _set_state(self, text: str, chip_status: str, dot_status: str) -> None:
+        self._state_chip.setText(text)
+        for widget, status in (
+            (self._state_chip, chip_status),
+            (self._state_dot, dot_status),
+        ):
+            if widget.property("status") != status:
+                widget.setProperty("status", status)
+                self._repolish(widget)
 
     def _camera_title(self) -> str:
         return f"相机 {self._display_index}"

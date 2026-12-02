@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from tx_rx.protocol.models import (
     TASK_ANGLES,
+    EvaluationMetadata,
     StatusResponse,
     TaskFile,
     TaskImage,
@@ -123,3 +124,59 @@ def test_task_image_requires_index_filename_and_angle_mapping():
             size_bytes=1,
         )
 
+
+def test_evaluation_metadata_requires_stable_archive_contract():
+    metadata = EvaluationMetadata(
+        magic="GOBJ",
+        version="1.0",
+        message_type="evaluation_result",
+        task_id="task-" + "1" * 64,
+        capture_id="capture_001",
+        filename="evaluation.zip",
+        file_size=1024,
+        sha256=HASH,
+        chunk_size=512,
+        chunk_count=2,
+        gt_count=8,
+        render_count=8,
+        metrics_filename="results.json",
+        metrics_chart_filename="metrics_bar.png",
+        metrics={"SSIM": 0.91, "PSNR": 24.1, "LPIPS": 0.12},
+    )
+
+    assert metadata.message_type == "evaluation_result"
+    assert metadata.metrics.PSNR == pytest.approx(24.1)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"filename": "metrics.zip"},
+        {"metrics_filename": "metrics.json"},
+        {"gt_count": 7},
+        {"render_count": 9},
+        {"sha256": "not-a-sha"},
+    ],
+)
+def test_evaluation_metadata_rejects_invalid_contract(changes):
+    values = {
+        "magic": "GOBJ",
+        "version": "1.0",
+        "message_type": "evaluation_result",
+        "task_id": "task-" + "1" * 64,
+        "capture_id": "capture_001",
+        "filename": "evaluation.zip",
+        "file_size": 1024,
+        "sha256": HASH,
+        "chunk_size": 512,
+        "chunk_count": 2,
+        "gt_count": 8,
+        "render_count": 8,
+        "metrics_filename": "results.json",
+        "metrics_chart_filename": "metrics_bar.png",
+        "metrics": {"SSIM": 0.91, "PSNR": 24.1, "LPIPS": 0.12},
+    }
+    values.update(changes)
+
+    with pytest.raises(ValidationError):
+        EvaluationMetadata.model_validate(values)

@@ -8,6 +8,8 @@ from multiwebcam.sources.discovery import (
     FrameSourceOptions,
     VideoMode,
     discover_frame_sources,
+    usb_link_speed_mbps,
+    usb_shared_hub_bus,
     usb_root_bus,
 )
 
@@ -16,6 +18,49 @@ def test_usb_root_bus_strips_nested_port_segments():
     assert usb_root_bus("usb-3610000.xhci-2.1.1.4") == "usb-3610000.xhci-2"
     assert usb_root_bus("usb-0000:00:14.0-3.1") == "usb-0000:00:14.0-3"
     assert usb_root_bus("platform-camera") == "platform-camera"
+
+
+def test_usb_shared_hub_bus_removes_only_terminal_port():
+    assert usb_shared_hub_bus("usb-3610000.xhci-2.2.1") == "usb-3610000.xhci-2.2"
+    assert usb_shared_hub_bus("usb-3610000.xhci-2.2.3") == "usb-3610000.xhci-2.2"
+    assert usb_shared_hub_bus("platform-camera") == "platform-camera"
+
+
+def test_frame_source_options_can_record_link_speed():
+    options = FrameSourceOptions(
+        path="/dev/video1",
+        model="USB Camera",
+        driver="uvcvideo",
+        bus_info="usb-3610000.xhci-2.2.1",
+        modes=(),
+        link_speed_mbps=480,
+    )
+    assert options.link_speed_mbps == 480
+
+
+def test_usb_link_speed_reads_nearest_sysfs_speed(tmp_path):
+    sysfs_root = tmp_path / "class" / "video4linux"
+    interface = tmp_path / "devices" / "1-2.2.1" / "1-2.2.1:1.0"
+    interface.mkdir(parents=True)
+    (interface.parent / "speed").write_text("480\n", encoding="utf-8")
+    node = sysfs_root / "video1"
+    node.mkdir(parents=True)
+    (node / "device").symlink_to(interface, target_is_directory=True)
+
+    assert usb_link_speed_mbps("/dev/video1", sysfs_root=sysfs_root) == 480
+
+
+def test_usb_link_speed_returns_none_for_missing_or_invalid_value(tmp_path):
+    sysfs_root = tmp_path / "class" / "video4linux"
+    interface = tmp_path / "devices" / "1-2.2.1" / "1-2.2.1:1.0"
+    interface.mkdir(parents=True)
+    (interface.parent / "speed").write_text("not-a-speed\n", encoding="utf-8")
+    node = sysfs_root / "video1"
+    node.mkdir(parents=True)
+    (node / "device").symlink_to(interface, target_is_directory=True)
+
+    assert usb_link_speed_mbps("/dev/video1", sysfs_root=sysfs_root) is None
+    assert usb_link_speed_mbps("/dev/video9", sysfs_root=sysfs_root) is None
 
 
 def test_discovery_deduplicates_multiple_video_nodes_for_same_bus(monkeypatch):

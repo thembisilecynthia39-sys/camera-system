@@ -23,6 +23,7 @@ from camera_system_app.infrastructure.paths import AppPaths
 from camera_system_app.ui.pages import (
     CaptureWorkspacePage,
     DiagnosticsLogPage,
+    EvaluationPage,
     HistoryPage,
     ResultViewerPage,
     SettingsPage,
@@ -31,16 +32,17 @@ from camera_system_app.ui.pages import (
 
 
 class MainWindow(QMainWindow):
-    """Compose the six top-level pages and connect primary navigation."""
+    """Compose the seven top-level pages and connect primary navigation."""
 
     close_requested = Signal(object)
     NAVIGATION_LABELS = (
         "01  采集工作台",
         "02  传输与重建",
         "03  结果查看",
-        "04  历史任务",
-        "05  设置",
-        "06  日志和环境诊断",
+        "04  评估结果",
+        "05  历史任务",
+        "06  设置",
+        "07  日志和环境诊断",
     )
 
     def __init__(self, paths: AppPaths, settings: AppSettings, parent=None) -> None:
@@ -75,7 +77,7 @@ class MainWindow(QMainWindow):
         brand_layout.addWidget(subtitle)
         sidebar_layout.addWidget(brand_block)
 
-        navigation_section = QLabel("主流程 · 采集 → 重建 → 查看")
+        navigation_section = QLabel("主流程 · 采集 → 重建 → 查看 → 评估")
         navigation_section.setObjectName("navigationSection")
         sidebar_layout.addWidget(navigation_section)
 
@@ -105,8 +107,10 @@ class MainWindow(QMainWindow):
         self.transfer_page = TransferReconstructionPage(
             settings.wsl_service_url,
             settings.transfer_staging_root,
+            wired_service_url=settings.wired_service_url,
         )
         self.result_page = ResultViewerPage(settings.result_root, settings.viewer_root)
+        self.evaluation_page = EvaluationPage()
         self.history_page = HistoryPage()
         self.settings_page = SettingsPage(settings, str(paths.config_file))
         self.diagnostics_page = DiagnosticsLogPage(str(paths.log_file))
@@ -115,12 +119,13 @@ class MainWindow(QMainWindow):
             self.capture_page,
             self.transfer_page,
             self.result_page,
+            self.evaluation_page,
             self.history_page,
             self.settings_page,
             self.diagnostics_page,
         ]
         self.capture_page.open_diagnostics_requested.connect(
-            lambda: self.navigation.setCurrentRow(5)
+            lambda: self.navigation.setCurrentRow(6)
         )
         for page in self.pages:
             self.stack.addWidget(page)

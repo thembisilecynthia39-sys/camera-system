@@ -372,7 +372,7 @@ class AppearanceSettings:
     """Bounded presentation look applied to interactive and final output."""
 
     exposure: float = 0.0
-    tone_mapping: str = "aces"
+    tone_mapping: str = "none"
     sh_degree: int = 3
     contrast: float = 1.0
     saturation: float = 1.0
@@ -425,7 +425,7 @@ class AppearanceSettings:
     def from_dict(cls, value: Mapping[str, Any]) -> "AppearanceSettings":
         return cls(
             exposure=value.get("exposure", 0.0),
-            tone_mapping=value.get("tone_mapping", "aces"),
+            tone_mapping=value.get("tone_mapping", "none"),
             sh_degree=value.get("sh_degree", 3),
             contrast=value.get("contrast", 1.0),
             saturation=value.get("saturation", 1.0),

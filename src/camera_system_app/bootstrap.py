@@ -187,23 +187,9 @@ def run_gui(
         # The hidden smoke path verifies that the shell can construct and close
         # without optional hardware.  Starting discovery here races a 100 ms
         # test shutdown against V4L2 and can crash inside a native backend.
-        from camera_system_app.domain import CaptureRuntimeState, CaptureRuntimeStatus
-
-        window.capture_page.set_runtime_state(
-            CaptureRuntimeState(
-                CaptureRuntimeStatus.STOPPED,
-                "界面冒烟测试：未初始化摄像头",
-            )
-        )
+        window.statusBar().showMessage("● 界面冒烟测试：未初始化摄像头")
     elif not initialize_hardware:
-        from camera_system_app.domain import CaptureRuntimeState, CaptureRuntimeStatus
-
-        window.capture_page.set_runtime_state(
-            CaptureRuntimeState(
-                CaptureRuntimeStatus.UNAVAILABLE,
-                "Qt 外壳模式：未初始化摄像头服务。",
-            )
-        )
+        window.statusBar().showMessage("● Qt 外壳模式：未初始化摄像头服务。")
     else:
         from camera_system_app.ui.capture_bindings import CaptureBindings
         from camera_system_app.infrastructure.adapters import MultiWebcamCaptureAdapter
@@ -217,13 +203,8 @@ def run_gui(
             logging.getLogger("camera_system_app.bootstrap").exception(
                 "multiwebcam capture service is unavailable"
             )
-            from camera_system_app.domain import CaptureRuntimeState, CaptureRuntimeStatus
-
-            window.capture_page.set_runtime_state(
-                CaptureRuntimeState(
-                    CaptureRuntimeStatus.UNAVAILABLE,
-                    "采集服务不可用：{}".format(exc),
-                )
+            window.statusBar().showMessage(
+                "● 采集服务不可用：{}".format(exc)
             )
         else:
             viewer_bindings.set_capture_adapter(capture_adapter)

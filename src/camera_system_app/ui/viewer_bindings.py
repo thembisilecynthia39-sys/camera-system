@@ -777,6 +777,7 @@ class ViewerBindings(QObject):
         if not selected:
             return
         self.window.result_page.set_result_available(selected)
+        self.window.evaluation_page.set_evaluation(None, {}, "")
         self.open_result(selected)
 
     def shutdown(self, timeout_ms: int = 5000) -> bool:

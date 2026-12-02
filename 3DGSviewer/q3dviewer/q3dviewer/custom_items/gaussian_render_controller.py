@@ -99,8 +99,8 @@ class GaussianRenderController:
 
     def appearance_uniforms(self):
         settings = self.appearance_settings
-        tone_mapping = str(getattr(settings, "tone_mapping", "aces")).lower()
-        tone_id = {"none": 0, "reinhard": 1, "aces": 2}.get(tone_mapping, 2)
+        tone_mapping = str(getattr(settings, "tone_mapping", "none")).lower()
+        tone_id = {"none": 0, "reinhard": 1, "aces": 2}.get(tone_mapping, 0)
         return {
             "exposure": float(getattr(settings, "exposure", 0.0)),
             "tone_mapping": tone_id,

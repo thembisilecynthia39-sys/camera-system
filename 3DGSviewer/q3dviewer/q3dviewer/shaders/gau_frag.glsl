@@ -43,19 +43,19 @@ vec3 apply_appearance(vec3 value)
 
 void main()
 {
-    if (alpha < 0.001)
+    if (alpha <= 0.0)
         discard;
     float maha_dist = cinv2d.x * d_pix.x * d_pix.x + cinv2d.z * d_pix.y * d_pix.y + 2 * cinv2d.y * d_pix.x * d_pix.y;
-    const float cutoff_dist = 9.0f;
+    const float cutoff_dist = 8.0f;
     if (maha_dist < 0.f || maha_dist >= cutoff_dist)
         discard;
 
     const float cutoff_weight = exp(-0.5f * cutoff_dist);
     float g = (exp(-0.5f * maha_dist) - cutoff_weight) /
               (1.0f - cutoff_weight);
-    float alpha_prime = min(0.99f, alpha * g);
-    if (alpha_prime < 1.f / 255.f)
-        discard;
+    // Keep weak contributions for floating-point accumulation; the final
+    // display conversion is the only place they should be quantized to 8 bit.
+    float alpha_prime = clamp(alpha, 0.0f, 1.0f) * g;
     vec3 shaded_color = apply_appearance(color);
     final_color = vec4(shaded_color * alpha_prime, alpha_prime);
 

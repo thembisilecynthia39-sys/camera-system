@@ -54,7 +54,6 @@ class GridView(QWidget):
     poll_interval_changed(int): User changed poll interval (milliseconds)
         ignore_toggled(int, bool): User toggled ignore for a source (source_id, ignored)
         mirror_toggled(bool): User toggled horizontal flip
-        angle_changed(int): User changed selected capture angle
         open_folder_requested: User clicked Open Folder button
         model_file_requested: User wants to select a Gaussian-splat PLY model
     """
@@ -66,7 +65,6 @@ class GridView(QWidget):
     poll_interval_changed = Signal(int)  # milliseconds
     mirror_toggled = Signal(bool)
     ignore_toggled = Signal(int, bool)  # source_id, ignored
-    angle_changed = Signal(int)
     open_folder_requested = Signal()
     model_file_requested = Signal()
     workspace_changed = Signal(int)
@@ -80,6 +78,7 @@ class GridView(QWidget):
     def __init__(self, parent=None, capture_only: bool = False):
         super().__init__(parent)
         self._capture_only = capture_only
+        self._capture_angle_deg = 0
         self._tiles: dict[int, SourceTile] = {}
         self._connected_source_ids: set[int] = set()
         self._errored_source_ids: set[int] = set()
@@ -134,7 +133,6 @@ class GridView(QWidget):
         nav_buttons = [
             ("监看总览", "grid", "当前视频墙与基础状态"),
             ("录制采集", "record", "名称、目录、拍照与录制"),
-            ("角度引导", "guide", "拍摄角度与质量进度"),
             ("系统设置", "settings", "刷新率、镜像与推理状态"),
             ("数据传输与接收", "activity", "选择拍摄任务、上传照片并查看进度"),
             ("3DGS 模型", "cube", "查看重建后的 Gaussian Splat 模型"),
@@ -155,7 +153,7 @@ class GridView(QWidget):
             button.clicked.connect(lambda checked=False, i=index: self._select_workspace(i))
             self._nav_group.addButton(button, index)
             self._nav_buttons.append(button)
-            if index == 5:
+            if index == 4:
                 self._model_nav_button = button
             nav_layout.addWidget(button)
             if index == 0:
@@ -363,7 +361,7 @@ class GridView(QWidget):
 
         # Recording controls
         self._record_btn = QPushButton("开始录制")
-        self._photo_btn = push_button("拍摄当前角度", primary=True)
+        self._photo_btn = push_button("拍照", primary=True)
         self._upload_staged_btn = push_button("检查并上传")
         self._stop_btn = push_button("停止")
         self._stop_btn.setEnabled(False)
@@ -392,65 +390,6 @@ class GridView(QWidget):
         control_layout.addWidget(self._duration_label)
         control_layout.addStretch()
         self._panel_stack.addWidget(record_page)
-
-        guide_page = self._create_panel_page()
-        guide_layout = guide_page.layout()
-        guide_title = QLabel("角度引导")
-        guide_title.setObjectName("sideSectionTitle")
-        guide_layout.addWidget(guide_title)
-        angle_label = QLabel("角度:")
-        angle_label.setObjectName("captionLabel")
-        guide_layout.addWidget(angle_label)
-        self._angle_combo = combo_box()
-        self._angle_combo.addItems([f"{angle}°" for angle in range(0, 360, 45)])
-        self._angle_combo.currentTextChanged.connect(self._on_angle_changed)
-        guide_layout.addWidget(self._angle_combo)
-
-        self._guide_progress_label = QLabel("八角度采集进度")
-        self._guide_progress_label.setObjectName("sideLabel")
-        guide_layout.addWidget(self._guide_progress_label)
-        self._guide_progress = QProgressBar()
-        self._guide_progress.setObjectName("captureProgress")
-        self._guide_progress.setRange(0, 100)
-        self._guide_progress.setValue(0)
-        self._guide_progress.setFormat("0 / 8")
-        self._guide_progress.setAccessibleName("八角度采集进度")
-        guide_layout.addWidget(self._guide_progress)
-
-        angle_steps = QWidget()
-        angle_steps.setObjectName("angleSteps")
-        angle_steps_layout = QGridLayout(angle_steps)
-        angle_steps_layout.setContentsMargins(0, 2, 0, 6)
-        angle_steps_layout.setHorizontalSpacing(5)
-        angle_steps_layout.setVerticalSpacing(5)
-        self._guide_angle_steps = {}
-        for index, angle in enumerate(range(0, 360, 45)):
-            step = QLabel(f"{angle}°")
-            step.setObjectName("angleStep")
-            step.setProperty("state", "pending")
-            step.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            step.setToolTip(f"{angle}° 尚未采集")
-            angle_steps_layout.addWidget(step, index // 4, index % 4)
-            self._guide_angle_steps[angle] = step
-        guide_layout.addWidget(angle_steps)
-
-        self._guide_now_label = QLabel("当前画质: --")
-        self._guide_next_label = QLabel("建议下一角度: 0°")
-        self._guide_done_label = QLabel("已完成 0 / 8")
-        self._guide_warning_label = QLabel("")
-        for label in (
-            self._guide_now_label,
-            self._guide_next_label,
-            self._guide_done_label,
-            self._guide_warning_label,
-        ):
-            label.setObjectName("captionLabel")
-            label.setWordWrap(True)
-            guide_layout.addWidget(label)
-        self._guide_done_label.setProperty("status", "muted")
-        self._guide_warning_label.setProperty("status", "warn")
-        guide_layout.addStretch()
-        self._panel_stack.addWidget(guide_page)
 
         settings_page = self._create_panel_page()
         settings_layout = settings_page.layout()
@@ -503,7 +442,7 @@ class GridView(QWidget):
         inference_group, inference_layout = self._create_settings_group("AI 推理", "重启生效")
         settings_layout.addWidget(inference_group)
         self._inference_backend_combo = combo_box()
-        self._inference_backend_combo.addItem("内置质量规则", "heuristic")
+        self._inference_backend_combo.addItem("内置主体检测", "heuristic")
         self._inference_backend_combo.addItem("TensorRT（进程内）", "ultralytics_tensorrt")
         self._inference_backend_combo.addItem("TensorRT 独立服务", "subprocess")
         self._add_setting_row(inference_layout, "推理后端", "独立服务更利于隔离显存", self._inference_backend_combo)
@@ -699,9 +638,7 @@ class GridView(QWidget):
         self._system_status.refresh_gpu()
         self._system_status.set_camera_count(0)
         self._system_status.set_capture_paused(False)
-        self._bottom_status = BottomStatusBar(
-            enable_network_checks=not self._capture_only
-        )
+        self._bottom_status = BottomStatusBar()
         content_region = QVBoxLayout()
         content_region.setContentsMargins(0, 0, 0, 0)
         content_region.setSpacing(0)
@@ -731,21 +668,21 @@ class GridView(QWidget):
         self._copy_remote_path_btn.clicked.connect(self._copy_transfer_remote_path)
 
         if self._capture_only:
-            for index in (4, 5):
+            for index in (3, 4):
                 self._nav_buttons[index].hide()
 
         self._update_dest_summary()
         QTimer.singleShot(0, lambda: self._panel_scroll.verticalScrollBar().setValue(0))
 
     def _select_workspace(self, index: int) -> None:
-        if self._capture_only and index >= 4:
+        if self._capture_only and index >= 3:
             return
         self._panel_stack.setCurrentIndex(index)
-        content_index = 1 if index == 4 else 2 if index == 5 else 0
+        content_index = 1 if index == 3 else 2 if index == 4 else 0
         self._content_stack.setCurrentIndex(content_index)
         set_active = getattr(self._model_view, "set_active", None)
         if callable(set_active):
-            set_active(index == 5)
+            set_active(index == 4)
         self.workspace_changed.emit(index)
 
     def set_transfer_folder(self, path: Path) -> None:
@@ -864,7 +801,6 @@ class GridView(QWidget):
     def shutdown(self) -> None:
         """Release child workers before the view is removed from the stack."""
         self._system_status.shutdown()
-        self._bottom_status.shutdown()
         shutdown = getattr(self._model_view, "shutdown", None)
         if callable(shutdown):
             shutdown()
@@ -1148,10 +1084,6 @@ class GridView(QWidget):
         fps = int(text.split()[0])
         self.poll_interval_changed.emit(1000 // fps)
 
-    def _on_angle_changed(self, text: str) -> None:
-        angle = int(text.replace("°", "").split()[0])
-        self.angle_changed.emit(angle)
-
     def add_source(self, source_id: int, label: str, ignore: bool = False) -> None:
         """Add a source tile to the grid."""
         if source_id in self._tiles:
@@ -1317,63 +1249,6 @@ class GridView(QWidget):
         self._quality_alerts = alerts
         self._refresh_alerts()
 
-    def update_guidance(self, guidance: object | None) -> None:
-        """Update the lower-right capture guidance panel."""
-        if guidance is None:
-            self._guide_progress.setValue(0)
-            self._guide_progress.setFormat("0 / 8")
-            self._guide_now_label.setText("当前画质: --")
-            self._guide_next_label.setText("建议下一角度: --")
-            self._guide_done_label.setText("已完成 0 / 8")
-            self._guide_warning_label.setText("")
-            self._update_guide_angle_steps((), None)
-            _set_pill_status(self._guide_now_label, "muted")
-            return
-
-        completed = tuple(guidance.completed_angles)
-        if getattr(guidance, "loop_complete", False) and guidance.next_angle_deg is None:
-            next_angle = "360° 完成"
-        else:
-            next_angle = "--" if guidance.next_angle_deg is None else f"{guidance.next_angle_deg}°"
-        self._guide_progress.setValue(round(guidance.progress_percent))
-        self._guide_progress.setFormat(f"{len(completed)} / 8")
-        self._guide_now_label.setText(
-            f"当前画质: {guidance.readiness_percent:.0f}% "
-            f"{_zh_readiness_label(guidance.readiness_label)}"
-        )
-        self._guide_next_label.setText(f"建议下一角度: {next_angle}")
-        self._guide_done_label.setText(f"已完成 {len(completed)} / 8")
-        self._guide_warning_label.setText(_zh_guidance_warning(guidance.warning))
-        self._update_guide_angle_steps(completed, guidance.current_angle_deg)
-
-        if guidance.ready_to_capture:
-            _set_pill_status(self._guide_now_label, "good")
-        elif guidance.readiness_percent >= 60:
-            _set_pill_status(self._guide_now_label, "warn")
-        else:
-            _set_pill_status(self._guide_now_label, "bad")
-
-    def _update_guide_angle_steps(
-        self,
-        completed_angles: tuple[int, ...],
-        current_angle: int | None,
-    ) -> None:
-        completed = set(completed_angles)
-        for angle, step in self._guide_angle_steps.items():
-            if angle in completed:
-                state = "done"
-                tooltip = f"{angle}° 已完成"
-            elif angle == current_angle:
-                state = "current"
-                tooltip = f"{angle}° 当前选择"
-            else:
-                state = "pending"
-                tooltip = f"{angle}° 尚未采集"
-            step.setProperty("state", state)
-            step.setToolTip(tooltip)
-            step.style().unpolish(step)
-            step.style().polish(step)
-
     def update_alignment(self, alignment: AlignmentStats | None) -> None:
         """Update alignment stats in status bar."""
         if alignment:
@@ -1459,6 +1334,19 @@ class GridView(QWidget):
         if not is_recording:
             self._duration_label.setText("00:00:00")
 
+    def update_network_status(self, wsl_text, wsl_level, jetson_addresses, details) -> None:
+        """Show connection results and local addresses supplied by the app."""
+        self._bottom_status.client_one.set_status(f"WSL  {wsl_text}", wsl_level)
+        self._bottom_status.client_one.setToolTip(details)
+        self._bottom_status.client_two.set_status(
+            "Jetson  在线" if jetson_addresses else "Jetson  未联网",
+            "good" if jetson_addresses else "bad",
+        )
+        self._bottom_status.client_two.setToolTip(
+            "\n".join(f"{name}  {address}" for name, address in jetson_addresses)
+            or "未检测到活动网络地址"
+        )
+
     def set_capture_available(self, available: bool, message: str = "") -> None:
         """Enable/disable capture actions when no runtime session exists."""
         self._record_btn.setEnabled(available)
@@ -1533,6 +1421,8 @@ class GridView(QWidget):
         tile = self._tiles.get(source_id)
         if tile is None:
             return
+        if connected == (source_id in self._connected_source_ids):
+            return
         if connected:
             self._connected_source_ids.add(source_id)
             self._errored_source_ids.discard(source_id)
@@ -1585,47 +1475,18 @@ class GridView(QWidget):
         """Prevent duplicate still requests while JPEG compression is running."""
         self._photo_btn.setEnabled(not busy)
         self._record_btn.setEnabled(not busy)
-        self._photo_btn.setText("正在保存..." if busy else "拍摄当前角度")
+        self._photo_btn.setText("正在保存..." if busy else "拍照")
         if not busy:
             self._update_record_enabled()
             self._photo_btn.setEnabled(not self._stop_btn.isEnabled())
 
     def selected_angle_deg(self) -> int:
-        """Return the currently selected capture angle."""
-        return int(self._angle_combo.currentText().replace("°", "").split()[0])
+        """Return angle metadata for the next capture."""
+        return self._capture_angle_deg
 
     def set_selected_angle_deg(self, angle: int) -> None:
-        """Set the capture angle without emitting angle_changed."""
-        angle %= 360
-        if angle == 360:
-            angle = 0
-        text = f"{angle}°"
-        self._angle_combo.blockSignals(True)
-        self._angle_combo.setCurrentText(text)
-        self._angle_combo.blockSignals(False)
-
-
-def _zh_readiness_label(label: str) -> str:
-    return {
-        "READY": "可拍摄",
-        "BORDERLINE": "勉强可拍",
-        "WAIT": "请等待",
-    }.get(label, label)
-
-
-def _zh_guidance_warning(warning: str | None) -> str:
-    if not warning:
-        return ""
-    if warning.startswith("target not detected"):
-        return "未检测到目标，请把物体放到画面中央"
-    if warning.startswith("preferred next angle"):
-        angle = warning.split("angle", 1)[1].strip().split()[0]
-        return f"建议先拍 {angle}°"
-    if warning.startswith("duplicate view"):
-        return "角度重复，请旋转到下一角度"
-    if warning.startswith("low overlap"):
-        return "相邻角度重叠不足，请减小旋转或增加纹理"
-    return warning
+        """Advance angle metadata after a successful capture."""
+        self._capture_angle_deg = angle % 360
 
 
 def _zh_quality_summary(summary: str) -> str:
@@ -1644,7 +1505,7 @@ def _short_backend_name(backend: str) -> str:
     if "ultralytics_tensorrt" in backend:
         return "YOLO TensorRT"
     if "heuristic" in backend:
-        return "启发式"
+        return "内置主体检测"
     if backend == "subprocess":
         return "子进程"
     return backend

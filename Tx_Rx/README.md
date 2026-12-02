@@ -4,17 +4,18 @@ Jetson-to-WSL reconstruction task protocol client and staging package builder.
 
 The current package builds and validates an eight-image task, uploads it to
 the WSL receiver, starts reconstruction, polls task status, downloads the PLY
-with validated HTTP ranges, and sends a result ACK. It does not contain the
-WSL HTTP server, the GaussianObject reconstruction process, Qt integration, or
-the multi-camera capture entry point.
+with validated HTTP ranges, sends a result ACK, and optionally downloads the
+RX-generated evaluation artifact. It does not contain the WSL HTTP server, the
+GaussianObject reconstruction process, Qt integration, or the multi-camera
+capture entry point.
 
 ## Current status
 
 - The pure Python transfer path is implemented and covered by a local
   simulated HTTP receiver.
 - The test suite covers upload/reconstruct responses, status polling, PLY
-  metadata, Range downloads, hashes, cancellation, atomic publication and
-  ACK handling.
+  metadata, Range downloads, hashes, cancellation, atomic publication, ACK
+  handling, evaluation ZIP validation, and evaluation ACK handling.
 - A real cross-device Jetson-to-WSL run, a large real GaussianObject PLY and
   Qt/multiwebcam integration are still not verified.
 
@@ -113,8 +114,47 @@ python3 -m tx_rx.jetson_client.transfer \
 
 The command builds and uploads the ZIP, starts reconstruction, polls status,
 downloads the PLY with validated HTTP ranges, atomically publishes
-`3DGS.ply`, and sends the result ACK. It does not use Qt or run network work
-on a UI thread.
+`3DGS.ply`, and sends the result ACK. If RX provides an evaluation artifact,
+the client then downloads and validates `evaluation.zip`, extracts it
+atomically, and sends the evaluation ACK. Evaluation is optional: an absent or
+invalid evaluation never removes or invalidates a valid PLY result. It does
+not use Qt or run network work on a UI thread.
+
+## Evaluation artifact contract
+
+RX exposes the evaluation artifact separately from the PLY:
+
+```text
+GET  /result/<task_id>/evaluation/metadata
+GET  /result/<task_id>/evaluation       # HTTP Range download
+POST /result/<task_id>/evaluation/ack
+```
+
+The metadata identifies `evaluation.zip` and its SHA-256. The archive must
+contain exactly the following files:
+
+```text
+evaluation.zip
+├── gt/00000.png ... gt/00007.png
+├── renders/00000.png ... renders/00007.png
+├── results.json       # average PSNR, SSIM, LPIPS
+└── metrics_bar.png    # RX-generated average-metric chart
+```
+
+The Jetson stores the archive and extracted files beside the PLY. A task
+directory contains a local `result_manifest.json`, for example:
+
+```text
+results/<capture_id>/<task_id>/
+├── 3DGS.ply
+├── evaluation.zip
+├── evaluation/
+└── result_manifest.json
+```
+
+The Qt result page only displays these server-generated metric and image
+artifacts; it does not calculate PSNR, SSIM, LPIPS, or generate a replacement
+chart.
 
 ## Documentation classification
 
@@ -135,3 +175,15 @@ and the pure Python transfer command.
 
 The review documents preserve conclusions from their respective review points;
 they are not the source of truth for the current client implementation.
+
+## Manual Wi-Fi / Ethernet HTTP selection
+
+Both links remain available. Select one HTTP line per task in the desktop
+transfer page, or use `--transport wifi|wired` in the CLI. A failed request
+stays on the selected line; there is no automatic fallback or duplicate
+transmission over both links. Successful receipts and remote task IDs are
+reused, and uncertain delivery remains protected pending RX reconciliation.
+
+See [双通道配置、选线与 RX 对接](../docs/development/WIRED_LAN_TX_RX.md)
+for network state, configuration, startup commands, retry behavior and field
+verification requirements.

@@ -1,7 +1,7 @@
 """Transfer/reconstruction workflow presentation only."""
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from camera_system_app.domain import ReconstructionState
 from camera_system_app.ui.pages.base import BasePage
@@ -10,6 +10,7 @@ from camera_system_app.ui.widgets import StatusBanner, WorkflowStage
 
 class TransferReconstructionPage(BasePage):
     start_requested = Signal(str)
+    transport_selected = Signal(str, str)
     open_result_requested = Signal(str)
     select_images_requested = Signal()
 
@@ -29,7 +30,8 @@ class TransferReconstructionPage(BasePage):
         ReconstructionState.ACKNOWLEDGING,
     }
 
-    def __init__(self, service_url: str, staging_root: str, parent=None) -> None:
+    def __init__(self, service_url: str, staging_root: str, parent=None,
+                 wired_service_url: str = "") -> None:
         super().__init__(
             "传输与重建",
             "从本地任务校验到结果下载，每一阶段都在后台执行并持续保存状态。",
@@ -39,15 +41,7 @@ class TransferReconstructionPage(BasePage):
         )
         self._job = None
         self._selection_busy = False
-        status = (
-            "服务地址已配置；仅在用户启动任务后连接。"
-            if service_url
-            else "WSL 地址和端口尚未配置，应用仍可离线使用。"
-        )
-        self._banner = StatusBanner(
-            status,
-            "info" if service_url else "warning",
-        )
+        self._banner = StatusBanner("", "info")
         self.layout.addWidget(self._banner)
 
         summary = self.add_card(
@@ -60,9 +54,11 @@ class TransferReconstructionPage(BasePage):
         self._stage = QLabel("状态：未就绪")
         self._stage.setWordWrap(True)
         self._stage.setObjectName("mutedText")
-        endpoint = QLabel("服务地址：" + (service_url or "未配置"))
-        endpoint.setObjectName("mutedText")
-        endpoint.setWordWrap(True)
+        self._endpoint = QLabel()
+        self._endpoint.setObjectName("mutedText")
+        self._endpoint.setAccessibleName("传输与重建服务地址")
+        self._endpoint.setWordWrap(True)
+        self.set_service_url(service_url, wired_service_url)
         staging = QLabel("Jetson 暂存目录：" + staging_root)
         staging.setObjectName("mutedText")
         staging.setWordWrap(True)
@@ -70,7 +66,7 @@ class TransferReconstructionPage(BasePage):
         summary.addWidget(self._stage)
         metadata = QHBoxLayout()
         metadata.setSpacing(20)
-        metadata.addWidget(endpoint, 1)
+        metadata.addWidget(self._endpoint, 1)
         metadata.addWidget(staging, 2)
         summary.addLayout(metadata)
 
@@ -105,6 +101,16 @@ class TransferReconstructionPage(BasePage):
         selection_hint.setObjectName("mutedText")
         selection_hint.setWordWrap(True)
         actions.addWidget(selection_hint)
+        transport_row = QHBoxLayout()
+        transport_row.addWidget(QLabel("本任务传输线路"))
+        self._transport_selector = QComboBox()
+        self._transport_selector.setAccessibleName("任务传输线路")
+        self._transport_selector.addItem("Wi-Fi（HTTP）", "wifi")
+        self._transport_selector.addItem("网线（HTTP）", "wired")
+        self._transport_selector.setEnabled(False)
+        self._transport_selector.currentIndexChanged.connect(self._select_transport)
+        transport_row.addWidget(self._transport_selector, 1)
+        actions.addLayout(transport_row)
         action_row = QHBoxLayout()
         self._select_images = QPushButton("选择八张照片")
         self._select_images.setObjectName("secondaryButton")
@@ -121,8 +127,34 @@ class TransferReconstructionPage(BasePage):
         actions.addLayout(action_row)
         self.finish()
 
+    def set_service_url(self, service_url: str, wired_service_url=None) -> None:
+        self._wifi_service_url = service_url
+        if wired_service_url is not None:
+            self._wired_service_url = wired_service_url
+        selected_url = (
+            self._wired_service_url
+            if self._job is not None and self._job.transport == "wired"
+            else self._wifi_service_url
+        )
+        self._endpoint.setText("服务地址：" + (selected_url or "未配置"))
+        if self._job is None:
+            self._banner.set_status(
+                "服务地址已配置；仅在用户启动任务后连接。"
+                if service_url
+                else "WSL 地址和端口尚未配置，应用仍可离线使用。",
+                "info" if service_url else "warning",
+            )
+
+    def _select_transport(self, _index: int) -> None:
+        if self._job is not None:
+            self.transport_selected.emit(self._job.job_id, self._transport_selector.currentData())
+
     def set_job(self, job) -> None:
         self._job = job
+        blocked = self._transport_selector.blockSignals(True)
+        self._transport_selector.setCurrentIndex(self._transport_selector.findData(job.transport))
+        self._transport_selector.blockSignals(blocked)
+        self.set_service_url(self._wifi_service_url)
         self._identity.setText(
             "采集：{}    本地任务：{}{}".format(
                 job.capture_id,
@@ -185,6 +217,10 @@ class TransferReconstructionPage(BasePage):
         self._select_images.setEnabled(
             not self._selection_busy and job.state in selectable_states
         )
+        self._transport_selector.setEnabled(
+            not self._selection_busy and job.state in selectable_states
+            and job.state is not ReconstructionState.COMPLETED
+        )
 
     def set_upload_progress(self, sent: int, total: int) -> None:
         self._upload_stage.set_progress(
@@ -211,6 +247,7 @@ class TransferReconstructionPage(BasePage):
             "正在校验八张照片…" if busy else "选择八张照片"
         )
         if busy:
+            self._transport_selector.setEnabled(False)
             self._action.setEnabled(False)
             self._banner.set_status(
                 "正在后台复制、校验并生成本地任务。",

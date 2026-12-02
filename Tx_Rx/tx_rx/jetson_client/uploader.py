@@ -16,7 +16,7 @@ from typing import Any, Callable, Iterator, Optional
 import requests
 
 from tx_rx.config import TxRxConfig, load_config
-from tx_rx.jetson_client.http_client import direct_session, network_timeout
+from tx_rx.jetson_client.http_client import endpoint_session, network_timeout
 from tx_rx.jetson_client.task_manifest import TaskPackageResult, load_staged_task_package
 from tx_rx.protocol.models import ReconstructResponse, UploadResponse
 
@@ -47,14 +47,17 @@ def check_health(
 ) -> None:
     """Fail unless the configured reconstruction service is reachable and healthy."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
+    if not config.health_path:
+        # No guessed probe endpoint: the actual upload determines availability.
+        return
     deadline = time.monotonic() + config.request_timeout_seconds
     while True:
         _check_cancel(cancel_check)
         remaining = max(0.1, deadline - time.monotonic())
         try:
             response = client.get(
-                f"{config.server_url}/health",
+                f"{config.server_url}{config.health_path}",
                 timeout=network_timeout(min(2.0, remaining), read_cap=2.0),
             )
             response.raise_for_status()
@@ -78,15 +81,45 @@ def upload_task_package(
 ) -> UploadResponse:
     """Upload one validated package and persist its reusable server receipt."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     archive_path: Optional[Path] = None
+    pending_path = package.staging_dir / "upload-pending.json"
+    receipt = read_upload_receipt(package, config, client)
+    if receipt is not None:
+        return receipt
+    had_pending = pending_path.exists()
+    if had_pending:
+        try:
+            pending = json.loads(pending_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise TaskUploadError("上传状态未确认，请与 RX 核对 upload-pending.json") from exc
+        if (
+            not config.upload_deduplication_confirmed
+            or pending.get("checksum") != package.checksum
+            or pending.get("server_url") != config.server_url
+            or pending.get("upload_path", "/upload") != config.upload_path
+        ):
+            raise TaskUploadError(
+                "RX 接收状态未确认，照片已保留。请核对 upload-pending.json；"
+                "确认 RX 按 checksum 去重并共享任务状态后，才可启用 upload_deduplication_confirmed 重试。"
+            )
     try:
+        if config.transport == "wired":
+            check_health(config, client, cancel_check=cancel_check)
         archive_path = _create_task_archive(package, cancel_check)
         _check_cancel(cancel_check)
+        _atomic_upload_state(pending_path, {
+            "capture_id": package.capture_id,
+            "checksum": package.checksum,
+            "server_url": config.server_url,
+            "wired_server_url": config.wired_server_url,
+            "upload_path": config.upload_path,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
         if progress_callback is None:
             with archive_path.open("rb") as stream:
                 response = client.post(
-                    f"{config.server_url}/upload",
+                    f"{config.server_url}{config.upload_path}",
                     files={"file": (f"{package.capture_id}.zip", stream, "application/zip")},
                     data={"checksum": package.checksum},
                     timeout=network_timeout(config.upload_timeout_seconds),
@@ -100,7 +133,7 @@ def upload_task_package(
                 cancel_check,
             )
             response = client.post(
-                f"{config.server_url}/upload",
+                f"{config.server_url}{config.upload_path}",
                 data=body,
                 headers={
                     "Content-Type": f"multipart/form-data; boundary={body.boundary}",
@@ -110,11 +143,16 @@ def upload_task_package(
             )
         response.raise_for_status()
         parsed = _validate_upload_response(response.json(), package)
-        _write_upload_receipt(package, config.server_url, response.json())
+        _write_upload_receipt(package, config.server_url, response.json(),
+                              client.last_server_url, config.upload_path)
+        pending_path.unlink(missing_ok=True)
         return parsed
     except TaskUploadError:
         raise
     except (OSError, ValueError, requests.RequestException) as exc:
+        if (not had_pending and isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                and not client.last_post_uncertain):
+            pending_path.unlink(missing_ok=True)
         raise TaskUploadError(
             f"staging task {package.staging_dir}: upload failed: {exc}"
         ) from exc
@@ -132,7 +170,7 @@ def request_reconstruction(
 ) -> ReconstructResponse:
     """Ask the remote service to start reconstruction for an uploaded task."""
 
-    client = session or direct_session()
+    client = endpoint_session(config, session)
     try:
         _check_cancel(cancel_check)
         response = client.post(
@@ -157,6 +195,7 @@ def upload_staged_task(
     session: Optional[Any] = None,
     progress_callback: Optional[UploadProgressCallback] = None,
     cancel_check: Optional[CancelCheck] = None,
+    transport: Optional[str] = None,
 ) -> TaskUploadResult:
     """Validate, upload, and request reconstruction for one staging task."""
 
@@ -167,7 +206,9 @@ def upload_staged_task(
     )
     _check_cancel(cancel_check)
     config = load_config(config_path)
-    client = session or direct_session()
+    if transport is not None:
+        config = TxRxConfig.model_validate({**config.model_dump(), "transport": transport})
+    client = endpoint_session(config, session)
     try:
         check_health(config, client, cancel_check=cancel_check)
         upload_response = upload_task_package(
@@ -204,17 +245,25 @@ def _write_upload_receipt(
     package: TaskPackageResult,
     server_url: str,
     upload_response: Any,
+    transport_url: Optional[str] = None,
+    upload_path: str = "/upload",
 ) -> None:
     path = package.staging_dir / "upload.json"
-    temporary_path = path.with_name(".upload.json.tmp")
     payload = {
         "task_id": upload_response["task_id"],
         "capture_id": package.capture_id,
         "server_url": server_url,
+        "transport_url": transport_url or server_url,
+        "upload_path": upload_path,
         "checksum": package.checksum,
         "upload_response": upload_response,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    _atomic_upload_state(path, payload)
+
+
+def _atomic_upload_state(path: Path, payload: Any) -> None:
+    temporary_path = path.with_name("." + path.name + ".tmp")
     try:
         with temporary_path.open("w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True)
@@ -224,7 +273,30 @@ def _write_upload_receipt(
         os.replace(str(temporary_path), str(path))
     except OSError as exc:
         temporary_path.unlink(missing_ok=True)
-        raise TaskUploadError(f"staging task {package.staging_dir}: cannot save upload receipt: {exc}") from exc
+        raise TaskUploadError(f"cannot save upload state {path}: {exc}") from exc
+
+
+def read_upload_receipt(package: TaskPackageResult, config: TxRxConfig,
+                        session: Optional[Any] = None) -> Optional[UploadResponse]:
+    path = package.staging_dir / "upload.json"
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if (payload.get("checksum") != package.checksum
+                or payload.get("upload_path", "/upload") != config.upload_path):
+            raise TaskUploadError("已有上传回执与当前任务不匹配，请先与 RX 核对；未重新上传照片。")
+        parsed = _validate_upload_response(payload["upload_response"], package)
+    except (OSError, ValueError, TypeError, KeyError, TaskUploadError):
+        raise TaskUploadError("已有上传回执无法确认，请先与 RX 核对；照片已保留，未重新上传。")
+    if payload.get("server_url") != config.server_url:
+        from tx_rx.jetson_client.transfer import TransferError, get_status
+
+        try:
+            get_status(parsed.task_id, package.capture_id, config, session)
+        except TransferError as exc:
+            raise TaskUploadError("RX 地址已变化，原任务尚未确认；保留回执，不重新上传照片。") from exc
+    return parsed
 
 
 def _create_task_archive(

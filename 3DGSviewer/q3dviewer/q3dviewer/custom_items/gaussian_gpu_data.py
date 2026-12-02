@@ -13,6 +13,7 @@ class GaussianGpuData:
     """Own one packed Gaussian array and its reusable OpenGL storage buffers."""
 
     VALID_SH_DIMS = (3, 12, 27, 48)
+    PREP_FLOATS = 14
 
     def __init__(self, interactive_max_gaussians=120000):
         self.gs_data = np.empty((0, 0), dtype=np.float32)
@@ -145,7 +146,7 @@ class GaussianGpuData:
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, self.ssbo_pp)
         glBufferData(
             GL_SHADER_STORAGE_BUFFER,
-            self.count * 4 * 12,
+            self.count * 4 * self.PREP_FLOATS,
             None,
             GL_STATIC_DRAW,
         )
@@ -183,7 +184,7 @@ class GaussianGpuData:
             "gaussians": self.count,
             "preview_gaussians": self.preview_count,
             "estimated_data_bytes": int(self.gs_data.nbytes),
-            "estimated_preprocess_bytes": int(self.count * 4 * 12),
+            "estimated_preprocess_bytes": int(self.count * 4 * self.PREP_FLOATS),
             "estimated_sort_bytes": int(self.num_sort * 8),
         }
 

@@ -2,6 +2,9 @@
 
 from tx_rx.protocol.models import (
     AckResponse,
+    EvaluationAck,
+    EvaluationMetadata,
+    EvaluationMetrics,
     PlyMetadata,
     ReconstructResponse,
     StatusResponse,
@@ -12,4 +15,17 @@ from tx_rx.protocol.models import (
     UploadResponse,
 )
 
-__all__ = ["AckResponse", "PlyMetadata", "ReconstructResponse", "StatusResponse", "TaskFile", "TaskImage", "TaskManifest", "TaskStatus", "UploadResponse"]
+__all__ = [
+    "AckResponse",
+    "EvaluationAck",
+    "EvaluationMetadata",
+    "EvaluationMetrics",
+    "PlyMetadata",
+    "ReconstructResponse",
+    "StatusResponse",
+    "TaskFile",
+    "TaskImage",
+    "TaskManifest",
+    "TaskStatus",
+    "UploadResponse",
+]

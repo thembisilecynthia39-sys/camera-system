@@ -105,7 +105,7 @@ def build_probe_command(
 ) -> list[str]:
     command = [
         sys.executable,
-        f"scripts/{script}",
+        f"scripts/diagnostics/{script}",
         "--width",
         str(width),
         "--height",

@@ -24,6 +24,7 @@ from multiwebcam.sources import (
     FrameSourceConfig,
     FrameSourceOptions,
     discover_frame_sources,
+    usb_shared_hub_bus,
     usb_root_bus,
 )
 from multiwebcam.sources.controls import set_control
@@ -35,6 +36,27 @@ _HOTPLUG_DEBOUNCE_MS = 1000
 _HIGH_RESOLUTION = (1280, 720)
 _LOW_RESOLUTION = (640, 480)
 _MAX_HIGH_RESOLUTION_SOURCES_PER_USB_ROOT = 2
+
+
+def _shared_usb2_hub_low_resolution_source_ids(
+    matched: list[tuple[FrameSourceOptions, SourceProfile]],
+    active_ids: set[int],
+) -> set[int]:
+    usb2_sources_by_hub: dict[str, list[int]] = {}
+    for options, profile in matched:
+        if (
+            profile.source_id in active_ids
+            and options.link_speed_mbps is not None
+            and options.link_speed_mbps <= 480
+        ):
+            hub_bus = usb_shared_hub_bus(options.bus_info)
+            usb2_sources_by_hub.setdefault(hub_bus, []).append(profile.source_id)
+    return {
+        source_id
+        for source_ids in usb2_sources_by_hub.values()
+        if len(source_ids) >= 3
+        for source_id in source_ids
+    }
 
 
 def _initial_low_resolution_source_ids(
@@ -58,7 +80,8 @@ def _initial_low_resolution_source_ids(
             root_bus = usb_root_bus(options.bus_info)
             high_sources_by_root.setdefault(root_bus, []).append(profile.source_id)
 
-    low_resolution_ids: set[int] = set()
+    low_resolution_ids = _shared_usb2_hub_low_resolution_source_ids(matched, active_ids)
+
     for source_ids in high_sources_by_root.values():
         overflow = len(source_ids) - _MAX_HIGH_RESOLUTION_SOURCES_PER_USB_ROOT
         if overflow > 0:
@@ -571,6 +594,7 @@ class CaptureCoordinator(QObject):
         self._active_snapshot_object_name: str | None = None
         self._last_guidance = None
         self._manual_camera_load_requested = False
+        self._model_mode_requested = False
         self._hotplug_pending = False
         self._hotplug_timer = QTimer(self)
         self._hotplug_timer.setSingleShot(True)
@@ -726,6 +750,28 @@ class CaptureCoordinator(QObject):
         if not unmatched_profiles or not new_options:
             return profiles_by_bus
 
+        # A USB re-enumeration can change both the device nodes and the
+        # order in which V4L2 reports them.  When link speeds are available,
+        # preserve the configured resolution role: pair high-resolution
+        # profiles with the fastest links before assigning low-resolution
+        # profiles.  Keep the historical source-id order when discovery
+        # cannot provide speed information.
+        if all(options.link_speed_mbps is not None for options in new_options):
+            unmatched_profiles = sorted(
+                unmatched_profiles,
+                key=lambda profile: (
+                    not profile.ignore,
+                    profile.resolution != _LOW_RESOLUTION,
+                    -profile.source_id,
+                ),
+                reverse=True,
+            )
+            new_options = sorted(
+                new_options,
+                key=lambda options: options.link_speed_mbps or 0,
+                reverse=True,
+            )
+
         logger.warning(
             "Rebinding %s configured profile(s) to newly discovered camera topology",
             min(len(unmatched_profiles), len(new_options)),
@@ -794,7 +840,56 @@ class CaptureCoordinator(QObject):
         self._apply_saved_controls()
         self._session.start()
         self._record_session_startup_errors()
+        self._retry_failed_sources_at_low_resolution()
         self._pause_ignored_producers()
+
+    def _retry_failed_sources_at_low_resolution(self) -> None:
+        """Retry failed high-resolution sources with the safe USB fallback."""
+        if self._session is None or self._session.is_recording:
+            return
+
+        for device_path, original_error in list(self._session.startup_errors.items()):
+            info = next(
+                (
+                    candidate
+                    for candidate in self._sources.values()
+                    if candidate.device_path == device_path
+                ),
+                None,
+            )
+            if info is None or info.profile.ignore:
+                continue
+
+            current_config = self._runtime_configs.get(
+                info.source_id,
+                self._source_config(info),
+            )
+            if current_config.resolution != _HIGH_RESOLUTION:
+                continue
+
+            fallback_config = self._config_with_resolution(
+                current_config,
+                _LOW_RESOLUTION,
+            )
+            try:
+                self._session.add_source(FrameSource(device_path, fallback_config))
+            except Exception as exc:
+                logger.warning(
+                    "Low-resolution retry failed for %s after %s: %s",
+                    device_path,
+                    original_error,
+                    str(exc).strip() or type(exc).__name__,
+                )
+                continue
+
+            self._runtime_configs[info.source_id] = fallback_config
+            info.error = None
+            logger.warning(
+                "Recovered %s at fallback resolution %sx%s after startup failure",
+                device_path,
+                fallback_config.resolution[0],
+                fallback_config.resolution[1],
+            )
 
     def _recover_capture_session_blocking(self) -> None:
         """Retry an unhealthy session without interrupting a healthy one."""
@@ -1095,7 +1190,6 @@ class CaptureCoordinator(QObject):
         self._connect(p.recording_stopped, _on_recording_stopped)
 
         self._connect(view.ignore_toggled, self._on_ignore_toggled)
-        self._connect(view.angle_changed, lambda _angle: self._refresh_guidance(view))
 
         view.set_mirror(p.mirror)
         self._connect(view.mirror_toggled, p.set_mirror)
@@ -1154,10 +1248,19 @@ class CaptureCoordinator(QObject):
 
     def _on_grid_workspace_changed(self, index: int) -> None:
         """Transfer compute resources between live capture and model viewing."""
-        self.set_model_mode(index == 5)
+        self.set_model_mode(index == 4)
 
     def set_model_mode(self, active: bool) -> bool:
         """Pause or resume capture work for an externally hosted 3DGS viewer."""
+        self._model_mode_requested = bool(active)
+        if not active and self._hotplug_pending:
+            self._hotplug_pending = False
+            self._hotplug_timer.start()
+        if active and self._camera_load_worker is not None:
+            # A worker can still be opening sources. Release them only after
+            # that work finishes, so no new reader appears after GPU handoff.
+            self.model_resources_released.emit(False)
+            return True
         if self._presenter is None:
             if active:
                 self.model_resources_released.emit(True)
@@ -1170,6 +1273,7 @@ class CaptureCoordinator(QObject):
                 if self._grid_view is not None:
                     self._grid_view.set_video_paused(True, "摄像头已暂停，资源用于 3DGS")
             except RuntimeError:
+                self._model_mode_requested = False
                 logger.warning("Cannot pause cameras for 3DGS while recording")
                 return False
             return True
@@ -1392,8 +1496,6 @@ class CaptureCoordinator(QObject):
             return
         validation = outcome.validation
         self._last_guidance = validation.guidance
-        if view is not None:
-            view.update_guidance(validation.guidance)
         if not validation.accepted or outcome.result is None:
             if view is not None:
                 view.set_photo_capture_result(
@@ -1412,10 +1514,8 @@ class CaptureCoordinator(QObject):
         )
         self._last_guidance = guidance
         self.capture_progress_changed.emit(guidance)
-        if view is not None:
-            view.update_guidance(guidance)
-            if guidance.next_angle_deg is not None:
-                view.set_selected_angle_deg(guidance.next_angle_deg)
+        if view is not None and guidance.next_angle_deg is not None:
+            view.set_selected_angle_deg(guidance.next_angle_deg)
         rel_dir = result.output_dir.relative_to(self._project_path)
         status = _zh_readiness_label(guidance.readiness_label)
         if view is not None:
@@ -1599,7 +1699,6 @@ class CaptureCoordinator(QObject):
             return
         packets = self._presenter.latest_packets()
         if not packets:
-            view.update_guidance(None)
             self._last_guidance = None
             return
         live_quality = quality or self._presenter.latest_quality()
@@ -1612,7 +1711,6 @@ class CaptureCoordinator(QObject):
             check_matchability=False,
         )
         self._last_guidance = guidance
-        view.update_guidance(guidance)
         self.capture_progress_changed.emit(guidance)
 
     def create_focus_view(self, source_id: int, parent=None):
@@ -1632,13 +1730,7 @@ class CaptureCoordinator(QObject):
             raise ValueError(f"Source {source_id} is not active")
 
         view = FocusView(source_id, info.profile.label, parent)
-        config = FrameSourceConfig(
-            resolution=info.profile.resolution,
-            fps=info.profile.capture_fps,
-            pixel_format=info.profile.pixel_format,
-            capture_backend=info.profile.capture_backend,
-            gstreamer_pipeline=info.profile.gstreamer_pipeline,
-        )
+        config = self._runtime_configs.get(source_id, self._source_config(info))
 
         p = self._presenter
 
@@ -1808,7 +1900,10 @@ class CaptureCoordinator(QObject):
         if self._session is not None and self._session.is_recording:
             self._hotplug_pending = True
             return
+        if self._defer_hotplug_for_model():
+            return
 
+        self._hotplug_pending = False
         self._discovery_worker = _DiscoveryWorker()
         self._discovery_worker.discovery_completed.connect(
             self._on_discovery_completed,
@@ -1817,10 +1912,24 @@ class CaptureCoordinator(QObject):
         self._discovery_worker.finished.connect(self._discovery_worker.deleteLater)
         self._discovery_worker.start()
 
+    def _defer_hotplug_for_model(self) -> bool:
+        mode = self._presenter.mode if self._presenter is not None else "idle"
+        if not self._model_mode_requested and mode not in {"model", "quiescing", "restoring"}:
+            return False
+        self._hotplug_pending = True
+        if mode == "restoring" and not self._model_mode_requested:
+            self._hotplug_timer.start()
+        return True
+
     def _on_discovery_completed(self, options_or_none: object, error_or_none: object) -> None:
         if self._discovery_worker is not None:
             self._discovery_worker.wait()
             self._discovery_worker = None
+
+        if self._defer_hotplug_for_model():
+            if self._grid_view is not None and hasattr(self._grid_view, "set_camera_load_busy"):
+                self._grid_view.set_camera_load_busy(False)
+            return
 
         manual_load = self._manual_camera_load_requested
         if error_or_none:
@@ -1923,19 +2032,39 @@ class CaptureCoordinator(QObject):
                 self._mark_capture_start_failure(RuntimeError(load_error))
 
         self._sync_grid_source_tiles()
+        self._sync_grid_runtime_state()
         self._refresh_presenter_lookup()
+        return_to_grid = False
         if self._session is not None and self._presenter is not None:
             try:
-                self._presenter.enter_grid_mode()
+                mode = self._presenter.mode
+                if self._model_mode_requested:
+                    self.set_model_mode(True)
+                elif mode == "focus":
+                    info = self._sources.get(self._presenter.focused_source_id)
+                    if info is not None and info.device_path in self.get_source_id_lookup():
+                        self._presenter.enter_focus_mode(
+                            info.device_path,
+                            info.source_id,
+                            info.options,
+                            self._runtime_configs.get(info.source_id, self._source_config(info)),
+                        )
+                    else:
+                        self._presenter.enter_grid_mode()
+                        return_to_grid = True
+                elif mode == "paused" and not manual_load:
+                    self._presenter.pause_video_transmission()
+                elif mode not in {"model", "quiescing", "restoring"}:
+                    self._presenter.enter_grid_mode()
                 self._pause_ignored_producers()
             except RuntimeError:
-                logger.warning("Cannot restore grid mode after camera load")
+                logger.warning("Cannot restore capture mode after camera load")
         self._sync_capture_start_state()
 
-        if started_session and self._session is not None:
+        if (started_session or return_to_grid) and self._session is not None:
             self.capture_available.emit()
 
-        if not manual_load or self._grid_view is None:
+        if not manual_load or self._grid_view is None or self._model_mode_requested:
             return
 
         if self._session is None:
@@ -2108,7 +2237,8 @@ class CaptureCoordinator(QObject):
                     message = f"启动失败: {detail[:100]}"
                 self._grid_view.set_source_error(source_id, message)
             else:
-                self._grid_view.clear_source_error(source_id)
+                is_active = bool(info.device_path and info.device_path in active_paths)
+                self._grid_view.set_source_connected(source_id, is_active)
             is_active_low_anchor = (
                 info.device_path in active_paths
                 and config.resolution == _LOW_RESOLUTION
@@ -2267,23 +2397,65 @@ class CaptureCoordinator(QObject):
         if info.device_path in self._session.active_device_paths:
             return
 
+        # A third USB2 camera changes the shared-Hub plan for its peers too.
+        # Lower their reservations before opening the new endpoint.
+        for peer_id in sorted(self._usb2_hub_fallback_ids(source_id) - {source_id}):
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("camera switch cancelled")
+            peer = self._sources[peer_id]
+            peer_config = self._runtime_configs.get(peer_id, self._source_config(peer))
+            if peer_config.resolution == _LOW_RESOLUTION:
+                continue
+            fallback = self._config_with_resolution(peer_config, _LOW_RESOLUTION)
+            try:
+                self._session.replace_source(peer.device_path, fallback)
+            except Exception:
+                self._record_session_startup_errors()
+                if peer.device_path not in self._session.active_device_paths:
+                    self._runtime_configs.pop(peer_id, None)
+                raise
+            self._runtime_configs[peer_id] = fallback
+
         config = self._activation_config(info)
-        source = FrameSource(info.device_path, config)
-        if cancel_check is None:
-            self._session.add_source(source)
-        else:
-            self._session.add_source(
-                source,
-                cancel_check=cancel_check,
-            )
+        attempts = [config]
+        if config.resolution == _HIGH_RESOLUTION:
+            attempts.append(self._config_with_resolution(config, _LOW_RESOLUTION))
+        for index, config in enumerate(attempts):
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("camera switch cancelled")
+            source = FrameSource(info.device_path, config)
+            try:
+                if cancel_check is None:
+                    self._session.add_source(source)
+                else:
+                    self._session.add_source(source, cancel_check=cancel_check)
+            except InterruptedError:
+                raise
+            except Exception as error:
+                if index == len(attempts) - 1:
+                    raise
+                logger.warning("Retrying %s at 640x480 after activation failure: %s", info.device_path, error)
+            else:
+                break
         self._runtime_configs[source_id] = config
         for name, cv in info.profile.controls.items():
             if cancel_check is not None and cancel_check():
                 raise InterruptedError("camera switch cancelled")
             set_control(info.device_path, name, cv.value)
 
+    def _usb2_hub_fallback_ids(self, activating_source_id: int) -> set[int]:
+        active_ids = self._active_source_ids_from_session() | {activating_source_id}
+        matched = [
+            (candidate.options, candidate.profile)
+            for candidate in self._sources.values()
+            if candidate.options is not None
+        ]
+        return _shared_usb2_hub_low_resolution_source_ids(matched, active_ids)
+
     def _activation_config(self, info: SourceInfo) -> FrameSourceConfig:
         config = self._source_config(info)
+        if info.source_id in self._usb2_hub_fallback_ids(info.source_id):
+            return self._config_with_resolution(config, _LOW_RESOLUTION)
         if config.resolution != _HIGH_RESOLUTION:
             return config
 
@@ -2347,11 +2519,18 @@ class CaptureCoordinator(QObject):
         try:
             self._session.replace_source(device_path, new_config)
         except Exception as e:
+            if device_path not in self._session.active_device_paths:
+                info = self._sources.get(view.source_id)
+                if info is not None:
+                    info.error = str(e).strip() or type(e).__name__
+                self._runtime_configs.pop(view.source_id, None)
+                self._refresh_presenter_lookup()
             self._presenter.apply_config_error(str(e))
             return
 
         source_id = self.get_source_id_lookup().get(device_path)
         if source_id is not None:
+            self._runtime_configs[source_id] = new_config
             info = self._sources.get(source_id)
             if info:
                 updated_profile = info.profile.with_updates(

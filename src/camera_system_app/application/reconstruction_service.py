@@ -147,6 +147,17 @@ class ReconstructionWorkflow:
             restored.append(job)
         return restored
 
+    def set_transport(self, job_id: str, transport: str) -> ReconstructionJob:
+        """Persist the user's line choice without changing remote task identity."""
+
+        if transport not in {"wifi", "wired"}:
+            raise TaskValidationError("请选择 Wi-Fi 或网线传输。")
+        with self._active_lock:
+            job = self.repository.get(job_id)
+            if job_id in self._active or job.state in ACTIVE_STATES:
+                raise TaskValidationError("任务进行中，不能更改传输线路。")
+            return self.repository.save(job.changed(transport=transport))
+
     def execute(
         self,
         job_id: str,
@@ -211,10 +222,15 @@ class ReconstructionWorkflow:
         session,
     ) -> ResultAvailableEvent:
         from tx_rx.config import TxRxConfig
-        from tx_rx.jetson_client.http_client import direct_session
+        from tx_rx.jetson_client.http_client import endpoint_session
         from tx_rx.jetson_client.task_manifest import (
             build_task_package,
             load_staged_task_package,
+        )
+        from tx_rx.jetson_client.evaluation import (
+            acknowledge_evaluation,
+            download_evaluation,
+            get_evaluation_metadata,
         )
         from tx_rx.jetson_client.transfer import (
             acknowledge_result,
@@ -225,6 +241,7 @@ class ReconstructionWorkflow:
         )
         from tx_rx.jetson_client.uploader import (
             check_health,
+            read_upload_receipt,
             request_reconstruction,
             upload_task_package,
         )
@@ -240,26 +257,28 @@ class ReconstructionWorkflow:
                 and self._sha256_file(job.result_path) == job.result_sha256
             ):
                 return ResultAvailableEvent(
-                    job.job_id, job.capture_id, job.result_path, job.result_sha256
+                    job.job_id,
+                    job.capture_id,
+                    job.result_path,
+                    job.result_sha256,
+                    evaluation_path=job.evaluation_path,
+                    evaluation_metrics=job.evaluation_metrics,
                 )
             raise TaskValidationError("已完成任务的本地结果不存在或完整性校验失败。")
-        if not self.settings.wsl_service_url:
-            raise TaskValidationError("请先在设置中配置 WSL 服务地址和端口。")
+        if job.transport == "wifi" and not self.settings.wsl_service_url:
+            raise TaskValidationError("请先在设置中配置 Wi-Fi RX 地址和端口。")
+        if job.transport == "wired" and not self.settings.wired_service_url:
+            raise TaskValidationError("请先在设置中配置有线 RX 地址和端口。")
 
-        if job.server_task_id and job.server_url != self.settings.wsl_service_url:
-            job = self._update(
-                job,
-                job_callback,
-                server_task_id=None,
-                server_url=None,
-                reconstruct_requested=False,
-                staging_dir=None,
-                stage_message="服务地址已变更，将重新建立远端任务",
-            )
         config = TxRxConfig(
             schema_version="1.0",
             staging_root=Path(self.settings.transfer_staging_root) / job.job_id,
-            server_url=self.settings.wsl_service_url,
+            server_url=self.settings.wsl_service_url or self.settings.wired_service_url,
+            wired_server_url=self.settings.wired_service_url or None,
+            transport=job.transport,
+            health_path=self.settings.health_path,
+            upload_path=self.settings.upload_path,
+            upload_deduplication_confirmed=self.settings.upload_deduplication_confirmed,
             result_root=Path(self.settings.result_root),
             result_layout="task_nested",
             upload_timeout_seconds=self.settings.upload_timeout_seconds,
@@ -268,8 +287,9 @@ class ReconstructionWorkflow:
             reconstruction_timeout_seconds=self.settings.reconstruction_timeout_seconds,
             download_timeout_seconds=self.settings.download_timeout_seconds,
             max_ply_size_bytes=self.settings.max_ply_size_bytes,
+            max_evaluation_size_bytes=self.settings.max_evaluation_size_bytes,
         )
-        client = session or direct_session()
+        client = endpoint_session(config, session)
         job = self._update(
             job,
             job_callback,
@@ -316,12 +336,12 @@ class ReconstructionWorkflow:
         self._cancel(cancel_check)
 
         if not job.server_task_id:
-            receipt = self._read_receipt(package.staging_dir, package.checksum, config.server_url)
+            receipt = read_upload_receipt(package, config, client)
             if receipt:
                 job = self._update(
                     job,
                     job_callback,
-                    server_task_id=receipt,
+                    server_task_id=receipt.task_id,
                     server_url=config.server_url,
                 )
             else:
@@ -365,10 +385,17 @@ class ReconstructionWorkflow:
 
         task_id = str(job.server_task_id)
         remote_status = None
-        if job.reconstruct_requested:
+        if job.reconstruct_requested or job.server_url != config.server_url:
             # A failed status query is intentionally not followed by another
             # reconstruct POST: we cannot prove that the first request failed.
             remote_status = get_status(task_id, package.capture_id, config, client)
+            job = self._update(
+                job,
+                job_callback,
+                server_url=config.server_url,
+                reconstruct_requested=(job.reconstruct_requested
+                                       or remote_status.status is not TaskStatus.READY),
+            )
 
         if not job.reconstruct_requested:
             job = self._update(
@@ -477,6 +504,93 @@ class ReconstructionWorkflow:
             client,
             cancel_check,
         )
+
+        evaluation_archive_path = None
+        evaluation_path = None
+        evaluation_size = 0
+        evaluation_sha256 = None
+        evaluation_metrics = None
+        evaluation_error = None
+        evaluation_acknowledged_at = None
+        try:
+            job = self._update(
+                job,
+                job_callback,
+                state=ReconstructionState.DOWNLOADING,
+                stage_message="查询并下载重建评估结果",
+            )
+            evaluation_metadata = get_evaluation_metadata(
+                task_id,
+                package.capture_id,
+                config,
+                client,
+                cancel_check,
+            )
+            if evaluation_metadata is None:
+                evaluation_error = "评估结果不可用：RX 未提供评估结果"
+            else:
+                evaluation_result = download_evaluation(
+                    evaluation_metadata,
+                    config,
+                    client,
+                    cancel_check,
+                )
+                # The local archive and extraction are already complete and
+                # verified at this point. Preserve them even if the remote
+                # receipt ACK is temporarily unavailable.
+                evaluation_archive_path = evaluation_result.archive_path
+                evaluation_path = evaluation_result.evaluation_dir
+                evaluation_size = evaluation_result.file_size
+                evaluation_sha256 = evaluation_result.sha256
+                evaluation_metrics = dict(evaluation_result.metrics)
+                evaluation_ack = acknowledge_evaluation(
+                    evaluation_metadata,
+                    evaluation_result,
+                    config,
+                    client,
+                    cancel_check,
+                )
+                if evaluation_ack.acknowledged_at is not None:
+                    evaluation_acknowledged_at = evaluation_ack.acknowledged_at.isoformat()
+        except Exception as exc:
+            if isinstance(exc, OperationCancelledError) or (
+                cancel_check and cancel_check()
+            ):
+                raise OperationCancelledError(interrupted=True) from exc
+            evaluation_error = "评估结果不可用：{}".format(str(exc).strip() or type(exc).__name__)
+            self._logger.warning(
+                "Evaluation artifact unavailable for task %s: %s",
+                task_id,
+                exc,
+                exc_info=True,
+            )
+
+        job = self._update(
+            job,
+            job_callback,
+            evaluation_archive_path=evaluation_archive_path,
+            evaluation_path=evaluation_path,
+            evaluation_size=evaluation_size,
+            evaluation_sha256=evaluation_sha256,
+            evaluation_metrics=evaluation_metrics,
+            evaluation_error=evaluation_error,
+            evaluation_acknowledged_at=evaluation_acknowledged_at,
+        )
+        self._write_result_manifest(
+            final_path.parent,
+            job_id=job.job_id,
+            capture_id=job.capture_id,
+            task_id=task_id,
+            ply_path=final_path,
+            ply_size=metadata.file_size,
+            ply_sha256=metadata.sha256,
+            evaluation_archive_path=evaluation_archive_path,
+            evaluation_path=evaluation_path,
+            evaluation_size=evaluation_size,
+            evaluation_sha256=evaluation_sha256,
+            evaluation_metrics=evaluation_metrics,
+            evaluation_error=evaluation_error,
+        )
         job = self._update(
             job,
             job_callback,
@@ -487,7 +601,12 @@ class ReconstructionWorkflow:
             error_code=None,
         )
         return ResultAvailableEvent(
-            job.job_id, job.capture_id, final_path, metadata.sha256
+            job.job_id,
+            job.capture_id,
+            final_path,
+            metadata.sha256,
+            evaluation_path=job.evaluation_path,
+            evaluation_metrics=job.evaluation_metrics,
         )
 
     def _update(self, job, callback, **values):
@@ -502,26 +621,87 @@ class ReconstructionWorkflow:
             raise OperationCancelledError(interrupted=True)
 
     @staticmethod
-    def _read_receipt(staging_dir: Path, checksum: str, server_url: str) -> Optional[str]:
-        path = staging_dir / "upload.json"
-        if not path.is_file():
-            return None
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-            if (
-                payload.get("checksum") == checksum
-                and payload.get("server_url") == server_url
-                and str(payload.get("task_id", "")).startswith("task-")
-            ):
-                return str(payload["task_id"])
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            return None
-        return None
-
-    @staticmethod
     def _sha256_file(path: Path) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
+
+    @staticmethod
+    def _write_result_manifest(
+        result_dir: Path,
+        *,
+        job_id: str,
+        capture_id: str,
+        task_id: str,
+        ply_path: Path,
+        ply_size: int,
+        ply_sha256: str,
+        evaluation_archive_path: Optional[Path],
+        evaluation_path: Optional[Path],
+        evaluation_size: int,
+        evaluation_sha256: Optional[str],
+        evaluation_metrics,
+        evaluation_error: Optional[str],
+    ) -> None:
+        """Atomically publish the local artifact index beside the PLY."""
+
+        result_dir = Path(result_dir)
+
+        def relative_name(path: Optional[Path]) -> Optional[str]:
+            if path is None:
+                return None
+            try:
+                return str(Path(path).resolve().relative_to(result_dir.resolve()))
+            except ValueError:
+                return Path(path).name
+
+        payload = {
+            "schema_version": 1,
+            "job_id": job_id,
+            "capture_id": capture_id,
+            "task_id": task_id,
+            "artifacts": {
+                "ply": {
+                    "available": True,
+                    "filename": relative_name(ply_path),
+                    "size": ply_size,
+                    "sha256": ply_sha256,
+                },
+                "evaluation": {
+                    "available": evaluation_path is not None,
+                    "archive": relative_name(evaluation_archive_path),
+                    "directory": relative_name(evaluation_path),
+                    "size": evaluation_size if evaluation_path is not None else 0,
+                    "sha256": evaluation_sha256,
+                    "metrics": evaluation_metrics,
+                    "error": evaluation_error,
+                },
+            },
+        }
+        result_dir.mkdir(parents=True, exist_ok=True)
+        manifest = result_dir / "result_manifest.json"
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".result-manifest-",
+            suffix=".json.tmp",
+            dir=str(result_dir),
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, str(manifest))
+            directory_fd = os.open(str(result_dir), os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise

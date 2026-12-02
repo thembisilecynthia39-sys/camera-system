@@ -29,6 +29,13 @@ class PyAVResult:
     error: str | None = None
 
 
+def iter_device_processes(devices: list[str], processes: list[mp.Process]):
+    """Pair devices and workers with strict-length semantics on Python 3.8."""
+    if len(devices) != len(processes):
+        raise ValueError("devices and processes must have the same length")
+    return zip(devices, processes)
+
+
 def capture_worker(
     device: str,
     width: int,
@@ -115,7 +122,7 @@ def main() -> int:
         process.join(remaining)
 
     timed_out = []
-    for device, process in zip(devices, processes, strict=True):
+    for device, process in iter_device_processes(devices, processes):
         if process.is_alive():
             timed_out.append(device)
             process.terminate()

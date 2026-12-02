@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -108,9 +107,17 @@ def icon_path(name: str) -> str:
 class StatusBadge(QFrame):
     """Compact icon + state dot + text status indicator."""
 
-    def __init__(self, icon_name: str, text: str, parent: QWidget | None = None):
+    def __init__(
+        self,
+        icon_name: str,
+        text: str,
+        parent: QWidget | None = None,
+        *,
+        show_muted_indicator: bool = True,
+    ):
         super().__init__(parent)
         self.setObjectName("statusBadge")
+        self._show_muted_indicator = show_muted_indicator
         self.setProperty("state", "muted")
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
 
@@ -125,6 +132,7 @@ class StatusBadge(QFrame):
         self._dot = QFrame()
         self._dot.setObjectName("statusDot")
         self._dot.setFixedSize(7, 7)
+        self._dot.setVisible(show_muted_indicator)
         self._label = QLabel(text)
         self._label.setObjectName("statusText")
         layout.addWidget(icon)
@@ -133,10 +141,14 @@ class StatusBadge(QFrame):
 
     def set_status(self, text: str, state: str = "muted") -> None:
         self._label.setText(text)
+        if self.property("state") == state:
+            return
+        self._dot.setVisible(self._show_muted_indicator or state != "muted")
         self.setProperty("state", state)
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.update()
+        for widget in (self, self._dot):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
 
 
 class SystemStatusBar(QFrame):
@@ -239,16 +251,9 @@ class ResourceStatusWidget(QFrame):
 class BottomStatusBar(QFrame):
     """Persistent operational telemetry at the bottom of the workstation."""
 
-    _PING_ENDPOINTS = {
-        1: ("WSL", "10.150.14.62"),
-        2: ("Jetson", "10.150.64.23"),
-    }
+    _CLIENT_NAMES = {1: "WSL", 2: "Jetson"}
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        enable_network_checks: bool = True,
-    ):
+    def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("bottomStatusBar")
         self.setFixedHeight(56)
@@ -256,15 +261,15 @@ class BottomStatusBar(QFrame):
         layout.setContentsMargins(14, 7, 14, 7)
         layout.setSpacing(0)
 
-        self.runtime = StatusBadge("activity", "系统就绪")
-        self.client_one = StatusBadge("activity", "WSL  --")
-        self.client_two = StatusBadge("activity", "Jetson  --")
-        self.client_one.setToolTip("WSL · 10.150.14.62")
-        self.client_two.setToolTip("Jetson · 10.150.64.23")
-        self.sync = StatusBadge("activity", "系统同步 --")
-        self.inference = StatusBadge("ai", "AI 推理 --")
-        self.framerate = StatusBadge("activity", "平均帧率 --")
-        self.logs = StatusBadge("settings", "日志")
+        self.runtime = StatusBadge("activity", "系统就绪", show_muted_indicator=False)
+        self.client_one = StatusBadge("activity", "WSL  --", show_muted_indicator=False)
+        self.client_two = StatusBadge("activity", "Jetson  --", show_muted_indicator=False)
+        self.client_one.setToolTip("WSL 服务地址由系统设置提供")
+        self.client_two.setToolTip("Jetson 地址由本机网络接口自动检测")
+        self.sync = StatusBadge("activity", "系统同步 待采集", show_muted_indicator=False)
+        self.inference = StatusBadge("ai", "AI 推理 待机", show_muted_indicator=False)
+        self.framerate = StatusBadge("activity", "平均帧率 待采集", show_muted_indicator=False)
+        self.logs = StatusBadge("settings", "日志", show_muted_indicator=False)
         self._cells = []
         for badge in (self.runtime, self.sync, self.inference, self.framerate, self.logs):
             cell = QFrame()
@@ -289,21 +294,6 @@ class BottomStatusBar(QFrame):
         network_layout.addStretch()
         self._cells.insert(1, network_cell)
         layout.insertWidget(1, network_cell, stretch=2)
-        network_cell.setVisible(enable_network_checks)
-
-        self._ping_processes: dict[int, QProcess] = {}
-        self._network_checks_enabled = enable_network_checks
-        self._network_checks_started = False
-        self._ping_timer = QTimer(self)
-        self._ping_timer.setInterval(5000)
-        self._ping_timer.timeout.connect(self.refresh_client_pings)
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        if self._network_checks_enabled and not self._network_checks_started:
-            self._network_checks_started = True
-            self._ping_timer.start()
-            self.refresh_client_pings()
 
     def set_compact(self, compact: bool) -> None:
         self._cells[1].setVisible(not compact)
@@ -313,10 +303,10 @@ class BottomStatusBar(QFrame):
 
     def set_client_ping(self, client: int, latency_ms: float | None) -> None:
         """Update one user endpoint's round-trip latency display."""
-        if client not in self._PING_ENDPOINTS:
+        if client not in self._CLIENT_NAMES:
             raise ValueError("client must be 1 or 2")
 
-        name, _host = self._PING_ENDPOINTS[client]
+        name = self._CLIENT_NAMES[client]
         badge = self.client_one if client == 1 else self.client_two
         if latency_ms is None:
             badge.set_status(f"{name}  离线", "bad")
@@ -326,54 +316,11 @@ class BottomStatusBar(QFrame):
         state = "good" if latency_ms < 80 else ("warn" if latency_ms < 200 else "bad")
         badge.set_status(f"{name}  {latency_ms:.0f} ms", state)
 
-    def refresh_client_pings(self) -> None:
-        """Start non-blocking reachability probes for both configured endpoints."""
-        for client, (_name, host) in self._PING_ENDPOINTS.items():
-            running = self._ping_processes.get(client)
-            if running is not None and running.state() != QProcess.NotRunning:
-                continue
-
-            process = QProcess(self)
-            self._ping_processes[client] = process
-            process.finished.connect(
-                lambda exit_code, _exit_status, client=client: self._finish_ping(client, exit_code)
-            )
-            process.errorOccurred.connect(lambda _error, client=client: self._finish_ping(client, 1))
-            process.start("ping", ["-n", "-c", "1", "-W", "1", host])
-
-    def _finish_ping(self, client: int, exit_code: int) -> None:
-        process = self._ping_processes.pop(client, None)
-        if process is None:
-            return
-
-        try:
-            output = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
-        except RuntimeError:
-            return
-        match = re.search(r"time[=<]([0-9]+(?:\.[0-9]+)?)\s*ms", output)
-        latency_ms = float(match.group(1)) if exit_code == 0 and match else None
-        self.set_client_ping(client, latency_ms)
-        process.deleteLater()
-
-    def shutdown(self) -> None:
-        """Stop optional probes before the containing capture view is deleted."""
-        self._ping_timer.stop()
-        self._network_checks_started = False
-        processes = list(self._ping_processes.values())
-        self._ping_processes.clear()
-        for process in processes:
-            try:
-                process.kill()
-                process.waitForFinished(1000)
-            except RuntimeError:
-                pass
-            process.deleteLater()
-
     def set_sync(self, spread_ms: float, good: bool) -> None:
         self.sync.set_status(f"系统同步 {spread_ms:.1f} ms", "good" if good else "warn")
 
     def set_inference(self, text: str, active: bool) -> None:
-        self.inference.set_status(f"AI 推理 {text}", "good" if active else "muted")
+        self.inference.set_status(f"AI 推理 {text}" if active else "AI 推理 未启用", "good" if active else "muted")
 
     def set_framerate(self, fps: float) -> None:
         self.framerate.set_status(f"平均帧率 {fps:.1f} fps", "good" if fps > 0 else "muted")
